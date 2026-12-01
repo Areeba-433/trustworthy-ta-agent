@@ -5,10 +5,14 @@
 Prints the status, the blocks per kind, the figures (and whether every one reached a chunk), the chunk sizes in
 tokens (with how many chunks are under the chunker's minimum: too small to answer much) and the seconds per stage,
 and saves parsed.json, chunks.json and a readable preview.md in data/ingestion/check_<file name>/.
+Each stage's start, end, duration, counts and warnings are added to data/ingestion/measurements/ingest_runs_v1.csv
+and the run's totals (blocks, chunks, figures, formulas, main stages' seconds) to ingest_summary_v1.csv beside it
+(scripts/measurements.py; --csv for another stage file, --no-csv for none).
 Exit code 0: ok or degraded; 1: failed.
 Every owner measures real files the same way, so the numbers can go straight into the measurement notes.
 """
 import argparse
+import logging
 import re
 import statistics
 import time
@@ -19,7 +23,8 @@ from app.ingestion.chunking.sections import MIN_TOKENS
 from app.ingestion.contract import Chunk, ChunkedDocument, ParsedDocument
 from app.ingestion.pipeline import ProcessResult, process
 from app.ingestion.precheck import UnsupportedFileType
-from app.ingestion.storage import resource_dir, write_text_atomic
+from app.ingestion.storage import record_stages, resource_dir, write_text_atomic
+from scripts import measurements
 
 
 def resource_id_for(path: Path) -> str:
@@ -96,23 +101,40 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run one file through ingestion and report what came out.")
     parser.add_argument("file", type=Path, help="the file to check, e.g. data/books/dsa.pdf")
     parser.add_argument("--course", default="check", help="course id to use (default: check)")
+    parser.add_argument("--csv", type=Path, help="add the stage measurements to this CSV instead of "
+                                                 "data/ingestion/measurements/ingest_runs_v1.csv")
+    parser.add_argument("--no-csv", action="store_true", help="do not record the stage measurements")
     args = parser.parse_args(argv)
     if not args.file.is_file():
         parser.error(f"no such file: {args.file}")
 
     resource_id = resource_id_for(args.file)
-    start = time.perf_counter()
+    catcher = measurements.WarningCatcher()
+    logging.getLogger().addHandler(catcher)
+    started, start = time.time(), time.perf_counter()
     try:
-        result = process(args.file, resource_id, args.course)
+        with record_stages() as spans:
+            result = process(args.file, resource_id, args.course)
     except UnsupportedFileType:
         parser.error(f"not a file type we ingest: {args.file.suffix or '(no extension)'}")
-    seconds = time.perf_counter() - start
+    finally:
+        logging.getLogger().removeHandler(catcher)
+    seconds, ended = time.perf_counter() - start, time.time()
 
     print(report(args.file, result, seconds))
     folder = resource_dir(resource_id)
     if result.chunked:
         write_text_atomic(folder / "preview.md", preview(args.file, result.chunked))
     print(f"saved in: {folder}")
+    if not args.no_csv:
+        csv_path = args.csv or measurements.default_path()
+        rows = measurements.run_rows(args.file, result, spans, seconds, started, ended)
+        measurements.append_rows(csv_path, rows)
+        summary = csv_path.with_name(measurements.summary_path().name) if args.csv else measurements.summary_path()
+        measurements.append_rows(summary, [measurements.summary_row(args.file, result, rows, spans)],
+                                 measurements.SUMMARY_FIELDS)
+        print(f"measurements: run {rows[0]['run_id']}: {len(rows)} stage rows added to {csv_path}, "
+              f"1 row to {summary.name}")
     return 0 if result.status != "failed" else 1
 
 

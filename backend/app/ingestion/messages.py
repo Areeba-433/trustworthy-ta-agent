@@ -48,3 +48,12 @@ def no_text_units(unit_name: str, units: list[int]) -> str:
     if len(set(units)) == 1:
         return f"{unit_name.removesuffix('s')} {units[0]} has no readable text (it may be a picture only)."
     return f"{unit_name} {format_ranges(units)} have no readable text (they may be pictures only)."
+
+
+def formulas_not_read(not_read: int, sent: int) -> str:
+    """Display formulas with stacked parts (fractions, sums) the formula reader could not read: they keep the PDF's
+    text. Nothing is missing, so this is a note."""
+    if not_read == 1:
+        return "1 formula with fractions or sums could not be read exactly; answers about it may be less precise."
+    return (f"{not_read} of {sent} formulas with fractions or sums could not be read exactly; answers about them may "
+            "be less precise.")
