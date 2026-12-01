@@ -42,7 +42,7 @@ from app.ingestion.contract import Block
 from app.ingestion.latex_notation import latex_to_plain
 from app.ingestion.mathpix import FormulaReadError, NotAFormula, ReaderUnavailable
 from app.ingestion.pdf_math import UNNAMED, code_label_wrong, page_glyphs
-from app.ingestion.storage import data_dir, write_text_atomic
+from app.ingestion.storage import data_dir, note_stage, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +69,10 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
     out = list(blocks)
     wanted = [n for n, b in enumerate(out) if b.loc.page and (b.kind == "formula" or code_label_wrong(b))]
     if reader is None or not wanted:
+        note_stage(reader=reader.name if reader else "off", display_formulas=len(wanted))
         return out, []
     places = _places(doc)
-    counts, start, stopped = Counter(), time.monotonic(), False
+    counts, start, stopped, api_seconds = Counter(), time.monotonic(), False, 0.0
     pdf = pdfium.PdfDocument(str(path))
     try:
         glyphs: dict[int, list] = {}
@@ -97,6 +98,7 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
                 png = _cut(page, visible_box)
             finally:
                 page.close()
+            asked, cached = time.monotonic(), False
             try:
                 latex, cached = _read(reader, png)
             except ReaderUnavailable as error:
@@ -112,6 +114,10 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
                 logger.info("formula on page %d not read: %s", page_no, error)
                 counts["not read"] += 1
                 continue
+            finally:
+                if not cached:                 # the reader was asked: an API call, whatever came back
+                    counts["api calls"] += 1
+                    api_seconds += time.monotonic() - asked
             counts["from cache"] += cached
             text = _settled(latex_to_plain(latex), block.text)
             if text is None:
@@ -128,6 +134,10 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
                 "%d read, %d not read, %d no formula, %d without a place, in %.1f s", len(wanted), counts["plain"],
                 counts["structured"], counts["from cache"], counts["read"], counts["not read"], counts["no formula"],
                 counts["no place"], time.monotonic() - start)
+    note_stage(reader=reader.name, display_formulas=len(wanted), plain=counts["plain"],
+               structured=counts["structured"], api_calls=counts["api calls"], api_seconds=round(api_seconds, 3),
+               answers_from_cache=counts["from cache"], read=counts["read"], not_read=counts["not read"],
+               no_formula=counts["no formula"], no_place=counts["no place"])
     formulas = counts["structured"] - counts["no formula"]
     notes = [messages.formulas_not_read(counts["not read"], formulas)] if counts["not read"] else []
     return out, notes
