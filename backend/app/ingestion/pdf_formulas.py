@@ -12,18 +12,21 @@ a block it called code that has no sign of code, like the sum on page 313):
 2. the formula is cut out of the page (300 dpi) and the picture is read. Every answer is kept under the picture's
    hash (data/ingestion/_cache/formulas), so the same formula is never paid for twice.
 3. the answer must have the text layer's letters and digits, each as many times: a reader can invent ("5 - AS = 1"
-   for "S - AS = 1", CodeFormulaV2 in Experiment 1b), the PDF's characters cannot. An answer that fails keeps the
-   block's text as mark_scripts() left it.
+   for "S - AS = 1", CodeFormulaV2 in Experiment 1b), the PDF's characters cannot. The one difference allowed is the
+   equation's number at the end ("(7.6)"), which Mathpix leaves out: it is written back after the answer (52 of the
+   book's 181 answers). An answer that fails keeps the block's text as mark_scripts() left it.
 4. the block's text becomes the formula in plain notation (latex_to_plain: "∑_(i=0)^N 2^i = 2^(N+1) - 1"); the LaTeX
    is kept in extra["latex"] and extra["formula_from"] names the reader.
 
 Formulas that could not be read keep the PDF's text, and the teacher gets a note (nothing is missing, so the status
-stays ok). With no reader (FORMULA_OCR off, the default), nothing changes.
+stays ok). A picture the reader says holds no single formula (a sentence Docling called code) keeps its text too,
+without a note. With no reader (FORMULA_OCR off, the default), nothing changes.
 """
 import hashlib
 import io
 import json
 import logging
+import re
 import time
 import unicodedata
 from collections import Counter
@@ -37,7 +40,7 @@ from docling_core.types.doc import DoclingDocument
 from app.ingestion import messages
 from app.ingestion.contract import Block
 from app.ingestion.latex_notation import latex_to_plain
-from app.ingestion.mathpix import FormulaReadError, ReaderUnavailable
+from app.ingestion.mathpix import FormulaReadError, NotAFormula, ReaderUnavailable
 from app.ingestion.pdf_math import UNNAMED, code_label_wrong, page_glyphs
 from app.ingestion.storage import data_dir, write_text_atomic
 
@@ -51,6 +54,7 @@ _STACKED = 0.3          # sizes: characters over each other whose baselines diff
 _OVERLAP = 0.5          # share of the narrower character's width two characters must share to be over each other
 _BIG = set("∑∏∫∮√∐⋃⋂")
 _CACHE_VERSION = "1"    # change it when what is sent changes (dpi, margin), so old answers are not reused
+_NUMBER = re.compile(r"\((\d+(?:\.\d+)*)\)\s*$")     # an equation's number at the end of its line: (7.6)
 
 
 class Reader(Protocol):
@@ -100,15 +104,19 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
                 counts["not read"] += 1
                 stopped = True
                 continue
+            except NotAFormula as error:
+                logger.info("formula on page %d is no formula: %s", page_no, error)
+                counts["no formula"] += 1
+                continue
             except FormulaReadError as error:
                 logger.info("formula on page %d not read: %s", page_no, error)
                 counts["not read"] += 1
                 continue
             counts["from cache"] += cached
-            text = latex_to_plain(latex)
-            if not _same_characters(text, block.text):
+            text = _settled(latex_to_plain(latex), block.text)
+            if text is None:
                 logger.info("formula on page %d: the answer's characters differ from the PDF's, kept: %r -> %r",
-                            page_no, block.text, text)
+                            page_no, block.text, latex_to_plain(latex))
                 counts["not read"] += 1
                 continue
             counts["read"] += 1
@@ -117,10 +125,11 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
     finally:
         pdf.close()
     logger.info("formulas: %d display formulas, %d plain, %d with stacked parts (%d answers kept from before), "
-                "%d read, %d not read, %d without a place, in %.1f s", len(wanted), counts["plain"],
-                counts["structured"], counts["from cache"], counts["read"], counts["not read"], counts["no place"],
-                time.monotonic() - start)
-    notes = [messages.formulas_not_read(counts["not read"], counts["structured"])] if counts["not read"] else []
+                "%d read, %d not read, %d no formula, %d without a place, in %.1f s", len(wanted), counts["plain"],
+                counts["structured"], counts["from cache"], counts["read"], counts["not read"], counts["no formula"],
+                counts["no place"], time.monotonic() - start)
+    formulas = counts["structured"] - counts["no formula"]
+    notes = [messages.formulas_not_read(counts["not read"], formulas)] if counts["not read"] else []
     return out, notes
 
 
@@ -200,8 +209,17 @@ def _read(reader: Reader, png: bytes) -> tuple[str, bool]:
     return latex, False
 
 
-def _same_characters(answer: str, text_layer: str) -> bool:
-    """The answer has the text layer's letters and digits, each as many times (spaces, signs and order aside)."""
-    def letters(text: str) -> Counter:
-        return Counter(c for c in unicodedata.normalize("NFKC", text) if c.isalnum())
-    return letters(answer) == letters(text_layer)
+def _settled(answer: str, text_layer: str) -> str | None:
+    """The answer to write, or None when it is not the text layer's formula. It must have the text layer's letters
+    and digits, each as many times (spaces, signs and order aside); if all it lacks is the equation's number at the
+    end ("(7.6)"), the number is written after it."""
+    if _letters(answer) == _letters(text_layer):
+        return answer
+    number = _NUMBER.search(text_layer)
+    if number and _letters(answer) + _letters(number.group(1)) == _letters(text_layer):
+        return f"{answer} ({number.group(1)})"
+    return None
+
+
+def _letters(text: str) -> Counter:
+    return Counter(c for c in unicodedata.normalize("NFKC", text) if c.isalnum())

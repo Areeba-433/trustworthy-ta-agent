@@ -45,3 +45,11 @@ def test_a_minus_that_starts_a_part_is_a_sign_not_a_subtraction():
 
 def test_a_command_the_tables_do_not_know_keeps_its_name():
     assert latex_to_plain(r"8 \longdiv { 7 2 0 0 }") == "8 longdiv 7200"
+
+
+def test_an_index_inside_an_index_gets_brackets():
+    assert latex_to_plain(r"C=\sum_{k=1}^{N}(N-k+1) t_{i_{k}}") == "C = ∑_(k=1)^N (N - k + 1)t_(i_k)"
+
+
+def test_a_comma_inside_a_number_stays_a_number():
+    assert latex_to_plain(r"x_{i+1}=48,271 x_{i} \bmod \left(2^{31}-1\right)") == "x_(i+1) = 48,271x_i mod(2^31 - 1)"

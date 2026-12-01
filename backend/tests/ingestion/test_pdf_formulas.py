@@ -10,11 +10,12 @@ from PIL import Image
 
 from app.ingestion import messages
 from app.ingestion.contract import Block, Location
-from app.ingestion.mathpix import FormulaReadError, ReaderUnavailable
+from app.ingestion.mathpix import FormulaReadError, NotAFormula, ReaderUnavailable
 from app.ingestion.pdf_formulas import read_formulas
 from conftest import write_pdf
 
-FRACTION = "BT /F1 12 Tf {x} {y} Td (S =) Tj ET BT /F1 12 Tf {x1} {y1} Td (1) Tj ET BT /F1 12 Tf {x2} {y2} Td (1 - A) Tj ET"
+FRACTION = ("BT /F1 12 Tf {x} {y} Td (S =) Tj ET BT /F1 12 Tf {x1} {y1} Td (1) Tj ET "
+            "BT /F1 12 Tf {x2} {y2} Td (1 - A) Tj ET")
 ONE_LINE = "BT /F1 12 Tf {x} {y} Td (S - AS = 1) Tj ET"
 BOX = (70, 685, 150, 722)          # Docling's box around either, from the visible page's bottom-left corner
 
@@ -77,6 +78,26 @@ def test_an_answer_whose_letters_differ_from_the_pdf_s_is_not_used(tmp_path, dat
     blocks, doc = _blocks(["S = 1 1 - A"])
     out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"5=\frac{1}{1-A}"))
     assert out == blocks and notes == [messages.formulas_not_read(1, 1)]
+
+
+def test_the_equation_number_mathpix_leaves_out_is_written_back(tmp_path, data_dir):
+    """The book numbers its equations, "(7.6)"; Mathpix reads the formula without the number (52 of 181 answers)."""
+    blocks, doc = _blocks(["S = 1 1 - A (2.1)"])
+    out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"S=\frac{1}{1-A}"))
+    assert out[0].text == "S = 1/(1 - A) (2.1)" and notes == []
+
+
+def test_a_number_is_written_back_only_when_it_is_all_that_differs(tmp_path, data_dir):
+    blocks, doc = _blocks(["S = 1 1 - A (2.1)"])
+    out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"5=\frac{1}{1-A}"))
+    assert out == blocks and notes == [messages.formulas_not_read(1, 1)]
+
+
+def test_a_sentence_docling_called_code_keeps_its_text_without_a_note(tmp_path, data_dir):
+    """Mathpix finds no single formula in a sentence (pages 71 and 251): nothing was lost, so no note."""
+    blocks, doc = _blocks(["S = 1 1 - A"], kind="code")
+    out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(NotAFormula("words")))
+    assert out == blocks and notes == []
 
 
 def test_a_picture_that_was_not_read_keeps_the_pdf_s_text(tmp_path, data_dir):

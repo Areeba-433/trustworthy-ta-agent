@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app.ingestion import mathpix
-from app.ingestion.mathpix import FormulaReadError, MathpixReader, ReaderUnavailable
+from app.ingestion.mathpix import FormulaReadError, MathpixReader, NotAFormula, ReaderUnavailable
 
 PNG = b"\x89PNG\r\n\x1a\n not really a picture"
 
@@ -37,8 +37,13 @@ def test_a_formula_of_two_rows_comes_from_the_text_between_display_marks():
     assert _reader(answer).read(PNG) == "\\begin{aligned} a & =b \\\\ & =c \\end{aligned}"
 
 
+def test_one_display_block_per_row_becomes_one_formula_of_rows():
+    answer = {"text": "\\[\na=b\n\\]\n\\[\nc=d\n\\]"}
+    assert _reader(answer).read(PNG) == "\\begin{gathered}a=b \\\\ c=d\\end{gathered}"
+
+
 def test_words_around_the_formula_mean_it_was_not_one_formula():
-    with pytest.raises(FormulaReadError):
+    with pytest.raises(NotAFormula):
         _reader({"text": "Let \\( x \\) be the sum."}).read(PNG)
 
 

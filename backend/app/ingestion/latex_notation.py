@@ -70,7 +70,7 @@ def latex_to_plain(latex: str) -> str:
 
 def part(text: str) -> str:
     """A script or a fraction's part: in brackets unless it is one word or number (as pdf_math writes it)."""
-    return text if re.fullmatch(r"-?[\w.′]+|\S", text) or _wrapped(text) else f"({text})"
+    return text if re.fullmatch(r"-?(?:[^\W_]|[.′])+|\S", text) or _wrapped(text) else f"({text})"
 
 
 def _wrapped(text: str) -> bool:
@@ -332,6 +332,7 @@ def _loose(pieces: list[_Piece]) -> str:
     text = "".join(out)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" ?([,;])", r"\1", text)
+    text = re.sub(r"(?<=\d), (?=\d{3}(?!\d))", ",", text)     # 48,271 is one number, not a list
     text = re.sub(r"([(\[⌊⌈⟨]) ", r"\1", text)
     text = re.sub(r" ([)\]⌋⌉⟩])", r"\1", text)
     return "\n".join(line.strip() for line in text.split("\n"))

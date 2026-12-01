@@ -14,6 +14,7 @@ Endpoint, fields and errors: https://docs.mathpix.com/reference/post-v3-text and
 """
 import base64
 import logging
+import re
 
 import httpx
 
@@ -33,6 +34,10 @@ class FormulaReadError(Exception):
 
 class ReaderUnavailable(FormulaReadError):
     """No picture can be read now: the key was refused or the month's quota is used up."""
+
+
+class NotAFormula(FormulaReadError):
+    """The picture holds words, not one formula (a sentence Docling called code)."""
 
 
 class MathpixReader:
@@ -67,7 +72,7 @@ class MathpixReader:
             raise kind(f"Mathpix: {error_id or data['error']}")
         latex = data.get("latex_styled") or _one_formula(str(data.get("text") or ""))
         if not isinstance(latex, str) or not latex.strip():
-            raise FormulaReadError("Mathpix found no single formula in the picture")
+            raise NotAFormula("Mathpix found no single formula in the picture")
         return latex
 
 
@@ -82,12 +87,16 @@ def formula_reader() -> MathpixReader | None:
 
 
 def _one_formula(text: str) -> str:
-    """Mathpix leaves out latex_styled when the picture is not one single-line equation (an aligned pair of rows):
-    then its text is the formula between \\[ and \\] (or \\( and \\)). Anything else around it means words too."""
-    text = text.strip()
+    """Mathpix leaves out latex_styled when the picture is not one single-line equation: then its text is the formula
+    between \\[ and \\] (or \\( and \\)), or one such block per row (page 223's four congruences), which become the
+    rows of one formula. Anything else around them means words too."""
+    rows, rest = [], text
     for left, right in (("\\[", "\\]"), ("\\(", "\\)"), ("$$", "$$")):
-        if text.startswith(left) and text.endswith(right) and len(text) > len(left) + len(right):
-            inner = text[len(left):-len(right)].strip()
-            if left not in inner and right not in inner:
-                return inner
-    return ""
+        pattern = re.escape(left) + r"(.+?)" + re.escape(right)
+        found = re.findall(pattern, rest, re.S)
+        if found:
+            rows += [row.strip() for row in found]
+            rest = re.sub(pattern, "", rest, flags=re.S)
+    if not rows or rest.strip() or not all(rows):
+        return ""
+    return rows[0] if len(rows) == 1 else "\\begin{gathered}" + " \\\\ ".join(rows) + "\\end{gathered}"
