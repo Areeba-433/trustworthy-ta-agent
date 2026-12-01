@@ -61,7 +61,7 @@ _BEFORE, _AFTER = 6, 3  # characters that must match around a script, so it is f
 _MARKS = {"′", "″", "‴", "'", "∗", "*", "⋆", "†", "‡", "°"}   # raised marks that need no caret
 _FUNCTIONS = {"log", "lg", "ln", "exp", "sin", "cos", "tan", "max", "min", "lim", "mod", "sup", "inf"}
 _SAME = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-"})
-_ANY = "\x00"           # a character the PDF does not name (a math font's Ω): matches any one character
+UNNAMED = "\x00"        # a character the PDF does not name (a math font's Ω): matches any one character
 
 
 @dataclass(frozen=True)
@@ -112,7 +112,7 @@ def mark_scripts(blocks: Sequence[Block], path: Path) -> list[Block]:
         return list(blocks)
     pdf = pdfium.PdfDocument(str(path))
     try:
-        runs = {page: _runs(_glyphs(pdf, page)) for page in sorted(wanted) if 1 <= page <= len(pdf)}
+        runs = {page: _runs(page_glyphs(pdf, page)) for page in sorted(wanted) if 1 <= page <= len(pdf)}
     finally:
         pdf.close()
     out, marked = [], 0
@@ -127,18 +127,27 @@ def mark_scripts(blocks: Sequence[Block], path: Path) -> list[Block]:
     return out
 
 
+def has_code_sign(text: str) -> bool:
+    """; { } // /* or a C++ keyword: what a block Docling called code needs to be code (Experiment 1)."""
+    return _CODE_SIGN.search(text) is not None
+
+
+def code_label_wrong(block: Block) -> bool:
+    """Docling called the block code, but it has no sign of code (the sum on page 313) and the PDF did not show it
+    as a listing (rebuilt from its code font)."""
+    return block.kind == "code" and block.extra.get("lines_from") != _FROM_PDF and not has_code_sign(block.text)
+
+
 def _may_hold_scripts(block: Block) -> bool:
-    """A text block, or one Docling called code that has no sign of code and was not rebuilt from the PDF."""
-    if block.kind == "code":
-        return bool(block.loc.page) and block.extra.get("lines_from") != _FROM_PDF and not _CODE_SIGN.search(block.text)
-    return bool(block.loc.page) and block.kind in _KINDS
+    """A text block, or one Docling called code that is no code."""
+    return bool(block.loc.page) and (block.kind in _KINDS or code_label_wrong(block))
 
 
 def _pages(block: Block) -> range:
     return range(block.loc.page, (block.loc.page_end or block.loc.page) + 1)
 
 
-def _glyphs(pdf: pdfium.PdfDocument, page_no: int) -> list[_Glyph]:
+def page_glyphs(pdf: pdfium.PdfDocument, page_no: int) -> list[_Glyph]:
     """The page's characters with their baseline and size. A PDF can set the size in the font (12 Tf) or in the
     text's matrix (1 Tf, then 9.9 times): the size on the page is the font's size times the matrix's height."""
     page = pdf[page_no - 1]
@@ -154,7 +163,7 @@ def _glyphs(pdf: pdfium.PdfDocument, page_no: int) -> list[_Glyph]:
                 if (text and text.isspace()) or pdfium_c.FPDFText_IsGenerated(textpage.raw, i):
                     glyphs.append(_Glyph(" ", 0, 0, 0, 0))   # a space, or a line break pdfium adds
                     continue
-                text = _ANY                                  # a shape its font does not name: a math font's ′ or ∑
+                text = UNNAMED                               # a shape its font does not name: a math font's ′ or ∑
             pdfium_c.FPDFText_GetCharOrigin(textpage.raw, i, ctypes.byref(x), ctypes.byref(y))
             size = pdfium_c.FPDFText_GetFontSize(textpage.raw, i)
             if pdfium_c.FPDFText_GetMatrix(textpage.raw, i, ctypes.byref(matrix)):
@@ -371,8 +380,8 @@ def _squeezed(text: str) -> tuple[str, list[int]]:
 
 def _pattern(chars: str) -> str:
     """A pattern for characters from the PDF, spaces left out; one the PDF does not name matches any character."""
-    squeezed, _ = _squeezed("".join(_ANY if _unnamed(c) else c for c in chars))
-    return "".join("." if c == _ANY else re.escape(c) for c in squeezed)
+    squeezed, _ = _squeezed("".join(UNNAMED if _unnamed(c) else c for c in chars))
+    return "".join("." if c == UNNAMED else re.escape(c) for c in squeezed)
 
 
 def _edge(chars: str, at_end: bool) -> str:

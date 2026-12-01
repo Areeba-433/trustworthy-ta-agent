@@ -1,0 +1,207 @@
+"""read_formulas(): display formulas with stacked parts get read by a formula reader (Mathpix) from a picture.
+
+The PDF's text layer has a formula's characters but not their places: "S = 1 1 - A" is S = 1/(1 - A), and
+"N∑ i=0 2 i" is ∑_(i=0)^N 2^i. mark_scripts() puts back what it can measure (small raised and lowered characters),
+not stacked parts. Experiment 1b (PDF testing log): on DataStructures.pdf's display formulas the local fix got the
+ones without stacked parts, and Mathpix got all 15 right. So, for each display formula (Docling's formula label, or
+a block it called code that has no sign of code, like the sum on page 313):
+
+1. only formulas with stacked or smaller parts are sent. A formula whose characters all stand on one line, at one
+   size ("S - AS = 1", "A = d, y, n, a, m, i, c"), is already right in the text layer; Mathpix even joined the
+   numbers of "6 5 2 3 + 8 ∗" into 6523. Its characters, read from the PDF inside Docling's box, tell which is which.
+2. the formula is cut out of the page (300 dpi) and the picture is read. Every answer is kept under the picture's
+   hash (data/ingestion/_cache/formulas), so the same formula is never paid for twice.
+3. the answer must have the text layer's letters and digits, each as many times: a reader can invent ("5 - AS = 1"
+   for "S - AS = 1", CodeFormulaV2 in Experiment 1b), the PDF's characters cannot. An answer that fails keeps the
+   block's text as mark_scripts() left it.
+4. the block's text becomes the formula in plain notation (latex_to_plain: "∑_(i=0)^N 2^i = 2^(N+1) - 1"); the LaTeX
+   is kept in extra["latex"] and extra["formula_from"] names the reader.
+
+Formulas that could not be read keep the PDF's text, and the teacher gets a note (nothing is missing, so the status
+stays ok). With no reader (FORMULA_OCR off, the default), nothing changes.
+"""
+import hashlib
+import io
+import json
+import logging
+import time
+import unicodedata
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Protocol
+
+import pypdfium2 as pdfium
+from docling_core.types.doc import DoclingDocument
+
+from app.ingestion import messages
+from app.ingestion.contract import Block
+from app.ingestion.latex_notation import latex_to_plain
+from app.ingestion.mathpix import FormulaReadError, ReaderUnavailable
+from app.ingestion.pdf_math import UNNAMED, code_label_wrong, page_glyphs
+from app.ingestion.storage import data_dir, write_text_atomic
+
+logger = logging.getLogger(__name__)
+
+_DPI = 300              # a formula's smallest scripts stay sharp
+_MARGIN = 3.0           # points around Docling's box, so the cut never clips a character
+_INSIDE = 1.5           # points: a character belongs to the box when its middle is this close to it
+_SMALLER = 0.9          # a character at most this share of the formula's biggest size is a script
+_STACKED = 0.3          # sizes: characters over each other whose baselines differ by more are stacked
+_OVERLAP = 0.5          # share of the narrower character's width two characters must share to be over each other
+_BIG = set("∑∏∫∮√∐⋃⋂")
+_CACHE_VERSION = "1"    # change it when what is sent changes (dpi, margin), so old answers are not reused
+
+
+class Reader(Protocol):
+    name: str
+
+    def read(self, png: bytes) -> str: ...
+
+
+def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
+                  reader: Reader | None) -> tuple[list[Block], list[str]]:
+    """The blocks, with display formulas read where the reader could; and the notes for the teacher."""
+    out = list(blocks)
+    wanted = [n for n, b in enumerate(out) if b.loc.page and (b.kind == "formula" or code_label_wrong(b))]
+    if reader is None or not wanted:
+        return out, []
+    places = _places(doc)
+    counts, start, stopped = Counter(), time.monotonic(), False
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        glyphs: dict[int, list] = {}
+        for n in wanted:
+            block = out[n]
+            place = places.get(block.extra.get("ref", ""))
+            if place is None or not 1 <= place[0] <= len(pdf):
+                counts["no place"] += 1
+                continue
+            page_no, box = place
+            if page_no not in glyphs:
+                glyphs[page_no] = [g for g in page_glyphs(pdf, page_no) if g.text != " "]
+            page = pdf[page_no - 1]
+            try:
+                inside, visible_box = _inside(page, box, glyphs[page_no])
+                if not _structured(inside):
+                    counts["plain"] += 1
+                    continue
+                counts["structured"] += 1
+                if stopped:                    # the reader is unavailable: counted, not cut or sent
+                    counts["not read"] += 1
+                    continue
+                png = _cut(page, visible_box)
+            finally:
+                page.close()
+            try:
+                latex, cached = _read(reader, png)
+            except ReaderUnavailable as error:
+                logger.warning("formula reader stopped: %s", error)
+                counts["not read"] += 1
+                stopped = True
+                continue
+            except FormulaReadError as error:
+                logger.info("formula on page %d not read: %s", page_no, error)
+                counts["not read"] += 1
+                continue
+            counts["from cache"] += cached
+            text = latex_to_plain(latex)
+            if not _same_characters(text, block.text):
+                logger.info("formula on page %d: the answer's characters differ from the PDF's, kept: %r -> %r",
+                            page_no, block.text, text)
+                counts["not read"] += 1
+                continue
+            counts["read"] += 1
+            out[n] = block.model_copy(update={"text": text, "extra": {**block.extra, "latex": latex,
+                                                                      "formula_from": reader.name}})
+    finally:
+        pdf.close()
+    logger.info("formulas: %d display formulas, %d plain, %d with stacked parts (%d answers kept from before), "
+                "%d read, %d not read, %d without a place, in %.1f s", len(wanted), counts["plain"],
+                counts["structured"], counts["from cache"], counts["read"], counts["not read"], counts["no place"],
+                time.monotonic() - start)
+    notes = [messages.formulas_not_read(counts["not read"], counts["structured"])] if counts["not read"] else []
+    return out, notes
+
+
+def _places(doc: DoclingDocument) -> dict[str, tuple[int, tuple[float, float, float, float]]]:
+    """Docling id -> (page, box measured from the page's bottom-left corner: left, bottom, right, top)."""
+    places = {}
+    for item, _ in doc.iterate_items(with_groups=False):
+        prov = getattr(item, "prov", None) or []
+        if len(prov) != 1 or prov[0].page_no not in doc.pages:
+            continue
+        box = prov[0].bbox.to_bottom_left_origin(doc.pages[prov[0].page_no].size.height)
+        places[item.self_ref] = (prov[0].page_no, (box.l, box.b, box.r, box.t))
+    return places
+
+
+def _inside(page: pdfium.PdfPage, box: tuple[float, float, float, float], glyphs: list) -> tuple[list, tuple]:
+    """The characters in Docling's box, and the box measured from the visible page's corner (for the cut).
+
+    Docling measures from the visible page's corner (its default PDF reader) or from the PDF's own origin (its
+    pypdfium2 reader); they differ when a page does not start at (0, 0) (one of our books starts at (54, 55)). pdfium
+    gives the characters from the PDF's origin. The reading that puts more characters in the box is the right one."""
+    left, bottom, _, _ = page.get_cropbox()
+    readings = [((box[0] + left, box[1] + bottom, box[2] + left, box[3] + bottom), box),       # from the corner
+                (box, (box[0] - left, box[1] - bottom, box[2] - left, box[3] - bottom))]       # from the origin
+    best = max(readings, key=lambda r: len(_within(glyphs, r[0])))       # max() keeps the first on a tie
+    return _within(glyphs, best[0]), best[1]
+
+
+def _within(glyphs: list, box: tuple[float, float, float, float]) -> list:
+    l, b, r, t = box
+    return [g for g in glyphs if l - _INSIDE <= (g.left + g.right) / 2 <= r + _INSIDE
+            and b - _INSIDE <= g.base + g.size * 0.3 <= t + _INSIDE]
+
+
+def _structured(glyphs: list) -> bool:
+    """Stacked parts, smaller characters, a big operator, a Greek letter or a character the font does not name."""
+    if not glyphs:
+        return False
+    size = max(g.size for g in glyphs)
+    for g in glyphs:
+        greek = "GREEK" in unicodedata.name(g.text[0], "")
+        if g.text in _BIG or g.text == UNNAMED or greek or g.size < _SMALLER * size:
+            return True
+    for n, a in enumerate(glyphs):
+        for b in glyphs[n + 1:]:
+            shared = min(a.right, b.right) - max(a.left, b.left)
+            narrower = min(a.right - a.left, b.right - b.left)
+            if narrower > 0 and shared > _OVERLAP * narrower and abs(a.base - b.base) > _STACKED * size:
+                return True
+    return False
+
+
+def _cut(page: pdfium.PdfPage, box: tuple[float, float, float, float]) -> bytes:
+    """The box (from the visible page's bottom-left corner) cut out of the page as a PNG."""
+    width, height = page.get_size()
+    l, b, r, t = box
+    crop = (max(0.0, l - _MARGIN), max(0.0, b - _MARGIN), max(0.0, width - r - _MARGIN), max(0.0, height - t - _MARGIN))
+    out = io.BytesIO()
+    page.render(scale=_DPI / 72, crop=crop).to_pil().save(out, format="PNG")
+    return out.getvalue()
+
+
+def _read(reader: Reader, png: bytes) -> tuple[str, bool]:
+    """(LaTeX, whether it came from the cache). Answers are kept whatever the check says: asking again costs the
+    same and gets the same answer. Failures are not kept, so the next run tries again."""
+    key = hashlib.sha256(f"{reader.name}:{_CACHE_VERSION}:".encode() + png).hexdigest()
+    folder = data_dir() / "_cache" / "formulas"
+    path = folder / f"{key}.json"
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))["latex"], True
+        except (OSError, ValueError, KeyError):
+            logger.warning("unreadable formula cache file, asking again: %s", path.name)
+    latex = reader.read(png)
+    folder.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(path, json.dumps({"reader": reader.name, "latex": latex}, ensure_ascii=False))
+    return latex, False
+
+
+def _same_characters(answer: str, text_layer: str) -> bool:
+    """The answer has the text layer's letters and digits, each as many times (spaces, signs and order aside)."""
+    def letters(text: str) -> Counter:
+        return Counter(c for c in unicodedata.normalize("NFKC", text) if c.isalnum())
+    return letters(answer) == letters(text_layer)

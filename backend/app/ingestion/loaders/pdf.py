@@ -10,7 +10,8 @@ chapter's heading after the PDF's bookmark ("Chapter 9: Inheritance"). Then to_b
 restore_code_lines() gives code listings their lines back and tells code from sentences by font, mark_exponents()
 keeps the exponent of a power of ten ("10^308"), restore_symbols() writes a math symbol Docling got only the name
 of ("Theta1" -> "Θ"), mark_scripts() keeps every other exponent, index and small fraction ("O(N^2)", "A_1",
-"1/2"), order_by_position() puts what stands higher on a page first,
+"1/2"), read_formulas() has a display formula with stacked parts read from its picture when FORMULA_OCR is on
+("S = 1/(1 - A)"), order_by_position() puts what stands higher on a page first,
 drop_blank_page_notes() takes "This page intentionally left blank" out, theorem_labels() makes a paragraph of a
 theorem's label Docling read as a heading ("Proof", "Lemma 7.2"),
 as_slides() keeps one heading per slide when the PDF is slides (every page wider than tall) and keep_line_breaks()
@@ -30,7 +31,9 @@ from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.documents import document_title, parsed_document, picture_findings
 from app.ingestion.pdf_code import restore_code_lines
 from app.ingestion.pdf_exponents import mark_exponents
+from app.ingestion.mathpix import formula_reader
 from app.ingestion.pdf_figures import join_caption_lines, link_figure_labels, mark_figures
+from app.ingestion.pdf_formulas import read_formulas
 from app.ingestion.pdf_furniture import remove_chapter_tabs, remove_contents_and_index, remove_running_heads
 from app.ingestion.pdf_headings import split_long_headings
 from app.ingestion.pdf_images import add_missed_pictures
@@ -81,6 +84,8 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         blocks = restore_symbols(blocks)
     with timer("scripts"):
         blocks = mark_scripts(blocks, path)
+    with timer("formulas"):
+        blocks, formula_notes = read_formulas(blocks, conversion.document, path, formula_reader())
     with timer("order"):
         blocks = order_by_position(blocks, conversion.document)
     with timer("labels"):
@@ -97,7 +102,8 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
     problems, notes = page_findings(meta.precheck)
     doc = parsed_document(
         meta, title=title, blocks=blocks, parser=PARSER, parser_version=PARSER_VERSION,
-        units_total=meta.precheck.pages_total, problems=[*conversion.problems, *problems], notes=notes,
+        units_total=meta.precheck.pages_total, problems=[*conversion.problems, *problems],
+        notes=[*notes, *formula_notes],
     )
     doc.quality.seconds_taken.update(timer.seconds)
     return doc
