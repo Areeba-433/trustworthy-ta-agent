@@ -11,6 +11,13 @@ from app.ingestion.chunking import tokens
 from app.ingestion.converter import Conversion
 
 
+@pytest.fixture(autouse=True)
+def no_formula_reader(monkeypatch):
+    """No test calls Mathpix, whatever .env says (it costs money and needs the network); a test that wants a
+    formula reader passes its own stand-in."""
+    monkeypatch.setattr(settings, "FORMULA_OCR", "off")
+
+
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     """Every test writes into its own empty temporary folder."""
