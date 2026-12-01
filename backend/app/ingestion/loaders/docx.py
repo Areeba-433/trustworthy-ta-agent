@@ -11,10 +11,16 @@ controls), and docx_flowchart.py reads shapes and arrows. The rules run in this 
  3. _mark_code         runs of monospace paragraphs become one code block, with Word's exact spacing
  4. _join_paragraphs   a paragraph Docling cut at a link, a bold word or an equation is one block again;
                        superscript and subscript are written out (O(n^2), H_2O)
+ 4b. _plain_formulas   Word's equations are written in the team's plain notation (latex_to_plain), the way PDF
+                       formulas are; their LaTeX is kept in extra (see below)
  5. _mark_captions     Caption-style paragraphs become captions and take the id of the picture next to them
  6. _promote_titles    in a file without heading styles, bold title lines become headings
  7. _add_flowcharts    a flowchart drawn with shapes becomes one figure_text block listing its arrows
 
+Word equations (OMML) arrive from Docling as exact LaTeX, so they need no Mathpix. They are written like a PDF
+formula after Mathpix: a display equation is a formula block with text "(a + b)/2", extra["latex"] = Docling's
+LaTeX and extra["formula_from"] = "omml"; an inline equation stays in its sentence ("costs O(n^2) in the worst
+case"), and its paragraph gets extra["inline_latex"] = each equation's LaTeX in order, and the same formula_from.
 Pictures add no text of their own (no OCR): to_blocks() keeps each one as a "[Figure]" block with its figure_id.
 Stage times go into quality.seconds_taken (docx_*), next to the dispatcher's.
 """
@@ -34,6 +40,7 @@ from app.ingestion.cleaning.common import clean_text, detect_lang, title_from_fi
 from app.ingestion.contract import Block, ParsedDocument, ResourceMeta
 from app.ingestion.converter import PARSER, PARSER_VERSION, convert
 from app.ingestion.docling_blocks import to_blocks
+from app.ingestion.latex_notation import latex_to_plain
 from app.ingestion.documents import parsed_document
 from app.ingestion.loaders.docx_flowchart import Flowchart, read_flowcharts
 from app.ingestion.registry import register
@@ -452,11 +459,20 @@ def _paragraph_span(blocks: list[Block], first: int, whole: str, slack: int, lea
     return 0
 
 
+def _plain(latex: str) -> str:
+    """An equation in the team's plain notation; Docling's LaTeX as it is if it can't be written so."""
+    try:
+        return latex_to_plain(latex) or latex
+    except Exception:                       # latex_to_plain never sees a broken formula in the tests; never crash
+        logger.debug("equation kept as LaTeX: %r", latex, exc_info=True)
+        return latex
+
+
 def _joined(pieces: list[Block]) -> str:
-    """The pieces' own text as one sentence: an equation as $...$, no space before . , ; : ) or after (."""
+    """The pieces' own text as one sentence: an equation in plain notation, no space before . , ; : ) or after (."""
     out = ""
     for block in pieces:
-        text = f"${block.text}$" if block.kind == "formula" else block.text
+        text = _plain(block.text) if block.kind == "formula" else block.text
         if out and text[0] not in ".,;:!?)]}" and out[-1] not in "([{":
             out += " "
         out += text
@@ -464,7 +480,7 @@ def _joined(pieces: list[Block]) -> str:
 
 
 def _with_equations(written: str, pieces: list[Block]) -> str:
-    """Word's text with ^ and _, each equation put back where Word has it (as $...$, like _joined).
+    """Word's text with ^ and _, each equation put back where Word has it (in plain notation, like _joined).
 
     When Word's equations and the formula blocks don't pair up one to one, the pieces are joined instead:
     a superscript may then stay unmarked, but no equation is ever lost.
@@ -473,7 +489,7 @@ def _with_equations(written: str, pieces: list[Block]) -> str:
     if written.count(_EQUATION) != len(formulas):
         return _joined(pieces)
     for latex in formulas:
-        written = written.replace(_EQUATION, f"${latex}$", 1)
+        written = written.replace(_EQUATION, _plain(latex), 1)
     return " ".join(written.split())
 
 
@@ -500,10 +516,20 @@ def _join_paragraphs(blocks: list[Block], paragraphs: list[_WordParagraph]) -> l
             pieces = out[first:first + span]
             if base.kind in ("paragraph", "list_item") and (span > 1 or (written and written != base.text)):
                 text = _with_equations(written, pieces) if written else _joined(pieces)
-                out[first:first + span] = [base.model_copy(update={"text": text})]
+                extra = dict(base.extra)
+                if latex := [block.text for block in pieces if block.kind == "formula"]:
+                    extra.update(inline_latex=latex, formula_from="omml")
+                out[first:first + span] = [base.model_copy(update={"text": text, "extra": extra})]
             start = first + 1
             break
     return out
+
+
+def _plain_formulas(blocks: list[Block]) -> list[Block]:
+    """Each formula block left (a display equation) in plain notation, its LaTeX kept: the PDF formula form."""
+    return [block.model_copy(update={"text": _plain(block.text),
+                                     "extra": {**block.extra, "latex": block.text, "formula_from": "omml"}})
+            if block.kind == "formula" and "latex" not in block.extra else block for block in blocks]
 
 
 def _table_cell_refs(doc: DoclingDocument) -> set[str]:
@@ -667,6 +693,7 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         blocks = _drop_hidden_text(blocks, facts.visible)
         blocks = _mark_code(blocks, facts.code)
         blocks = _join_paragraphs(blocks, facts.paragraphs)
+        blocks = _plain_formulas(blocks)
         blocks = _mark_captions(blocks, facts.captions)
         blocks = _promote_titles(blocks, facts.titles, title)
     with timer("docx_flowcharts"):

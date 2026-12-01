@@ -373,7 +373,8 @@ def test_join_paragraphs_puts_the_pieces_docling_cut_back_together():
     out = _join_paragraphs(blocks, paragraphs)
     assert [b.text for b in out] == ["Intro.", "SUP_REAL: O(n^2) real superscript run.",
                                      "SUP_POWER: 2^n grows faster than n^3.",
-                                     "Read the course page, then $x^2$ is shown.", "Next."]
+                                     "Read the course page, then x^2 is shown.", "Next."]
+    assert out[3].extra == {"inline_latex": ["x^2"], "formula_from": "omml"}    # the LaTeX is kept beside the text
 
 
 def test_paragraphs_already_in_one_block_and_headings_are_left_alone():
@@ -390,7 +391,7 @@ def test_an_equation_in_a_paragraph_with_a_superscript_is_kept():
                    f"Memory grows as 2^n while the cost is {_EQUATION} overall.", 0),
                   _WordParagraph(_letters_of("Next."), None, 0)]
     assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == [
-        "Memory grows as 2^n while the cost is $a+b$ overall.", "Next."]
+        "Memory grows as 2^n while the cost is a + b overall.", "Next."]
 
 
 def test_a_paragraph_that_starts_with_an_equation_is_joined():
@@ -399,7 +400,7 @@ def test_a_paragraph_that_starts_with_an_equation_is_joined():
                   _WordParagraph(_letters_of("Next."), None, 0)]
     out = _join_paragraphs(blocks, paragraphs)
     assert [(b.kind, b.text) for b in out] == [("paragraph", "Intro."),
-                                               ("paragraph", "$E=mc^{2}$ links energy and mass."),
+                                               ("paragraph", "E = mc^2 links energy and mass."),
                                                ("paragraph", "Next.")]
 
 
@@ -414,8 +415,9 @@ def test_a_sentence_that_ends_with_an_equation_keeps_it_and_its_full_stop():
               _block("Next.")]                     # Docling's last piece "." had no letters: the cleaner dropped it
     paragraphs = [_WordParagraph(_letters_of("The mean of  is ."), f"The mean of {_EQUATION} is {_EQUATION}.", 0, 1),
                   _WordParagraph(_letters_of("Next."))]
-    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == [r"The mean of $a+b$ is $\frac{a+b}{2}$.",
-                                                                      "Next."]
+    out = _join_paragraphs(blocks, paragraphs)
+    assert [b.text for b in out] == ["The mean of a + b is (a + b)/2.", "Next."]
+    assert out[0].extra["inline_latex"] == ["a+b", r"\frac{a+b}{2}"]
 
 
 def test_a_display_equation_is_not_pulled_into_the_paragraph_before_it():
@@ -427,7 +429,7 @@ def test_a_display_equation_is_not_pulled_into_the_paragraph_before_it():
 def test_when_equations_do_not_pair_up_the_pieces_are_joined_and_nothing_is_lost():
     blocks = [_block("Cost is"), _block("a+b", "formula"), _block("or"), _block("c", "formula"), _block("in total.")]
     paragraphs = [_WordParagraph(_letters_of("Cost is  or  in total."), f"Cost is {_EQUATION} or in total.", 0)]   # one mark, two
-    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == ["Cost is $a+b$ or $c$ in total."]
+    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == ["Cost is a + b or c in total."]
 
 
 _MATH = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
@@ -458,13 +460,28 @@ def test_word_equations_stay_in_their_sentence(make_docx, data_dir, word_tokens)
         _equation(p, _A_PLUS_B)
         p.add_run(".")
         doc.add_paragraph("A plain line.")
-    texts = [b.text for b in process(make_docx(build=build), "w25", "c1").parsed.blocks]
-    sup, lead, tail, plain = texts[-4:]
-    assert sup.startswith("Memory grows as 2^n while the cost is $") and sup.endswith("$ overall.")
-    assert "a+b" in sup
-    assert lead.startswith("$") and lead.endswith("$ links energy and mass.") and "mc" in lead
-    assert tail == "The total is $a+b$."
+    blocks = process(make_docx(build=build), "w25", "c1").parsed.blocks
+    sup, lead, tail, plain = [b.text for b in blocks[-4:]]
+    assert sup == "Memory grows as 2^n while the cost is a + b overall."
+    assert lead.endswith(" links energy and mass.") and "mc^2" in lead and "$" not in lead
+    assert tail == "The total is a + b."
     assert plain == "A plain line."
+    assert blocks[-2].extra["inline_latex"] == ["a+b"] and blocks[-2].extra["formula_from"] == "omml"
+
+
+def test_a_display_equation_is_a_formula_block_in_plain_notation_with_its_latex(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Equations", 1)
+        doc.add_paragraph("The average is:")
+        p = doc.add_paragraph()
+        p._p.append(parse_xml(f"<m:oMathPara {_MATH}><m:oMath><m:f><m:num>{_A_PLUS_B}</m:num>"
+                              f"<m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara>"))
+        doc.add_paragraph("The text goes on.")
+    blocks = process(make_docx(build=build), "w26", "c1").parsed.blocks
+    formula = next(b for b in blocks if b.kind == "formula")
+    assert formula.text == "(a + b)/2"
+    assert formula.extra["formula_from"] == "omml" and "frac" in formula.extra["latex"]
+    assert [b.text for b in blocks if b.kind == "paragraph"] == ["The average is:", "The text goes on."]
 
 
 def test_formatted_table_cells_repeated_after_the_table_are_dropped():
