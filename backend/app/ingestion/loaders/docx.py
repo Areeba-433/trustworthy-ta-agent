@@ -55,6 +55,8 @@ _NOT_CODE_STYLE = re.compile(r"heading|title|caption|toc|list")
 _RUN_SCRIPT = f'{qn("w:rPr")}/{qn("w:vertAlign")}'           # superscript / subscript
 _SCRIPT_MARK = {"superscript": "^", "subscript": "_"}       # O(n^2), H_2O: how a raised or lowered run is written
 _SCRIPT_SLACK = 3                           # letters: the raised/lowered text Docling may leave out, per gap
+_OMATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"    # a Word equation (OMML)
+_EQUATION = "\ue000"                        # where an equation sits in Word's written text: never in real text
 _JOIN_LOOKAHEAD = 60                        # blocks: how far ahead a Word paragraph's pieces are looked for
 _RUN_BOLD, _RUN_SIZE = f'{qn("w:rPr")}/{qn("w:b")}', f'{qn("w:rPr")}/{qn("w:sz")}'
 _OUTLINE = f'{qn("w:pPr")}/{qn("w:outlineLvl")}'
@@ -67,6 +69,14 @@ _SHAPE_KINDS = ("paragraph", "heading", "list_item")   # the kinds Docling gives
 _SHAPE_GAP = 3                              # blocks: at most this many other blocks between two pieces of a chart
 
 
+class _WordParagraph(NamedTuple):
+    """One body paragraph as Word has it, for _join_paragraphs()."""
+    letters: str                    # its letters and digits, lower case: equations have none in Word's run text
+    written: str | None = None      # its text with ^ and _ and an _EQUATION mark per equation; None if it has neither
+    leading: int = 0                # equations before its first words ("E = mc² links energy and mass")
+    trailing: int = 0               # equations after its last words ("The mean is (a+b)/2.")
+
+
 class _WordFacts(NamedTuple):
     """What Word knows about its paragraphs but Docling does not tell us."""
     captions: Counter[str]          # paragraphs in the Caption style
@@ -74,7 +84,7 @@ class _WordFacts(NamedTuple):
     visible: dict[str, str]         # text of a paragraph with hidden words -> the same text without them
     code: list[list[str]]           # runs of paragraphs set in a monospace font, line by line as Word shows them
     titles: list[tuple[str, int]]   # bold title lines (key, level), only for a file without any heading style
-    paragraphs: list[tuple[str, str | None]]   # each body paragraph: (its letters, its text written out with ^ and _
+    paragraphs: list[_WordParagraph]   # each body paragraph: (its letters, its text written out with ^ and _
                                                # when it has superscript or subscript, else None)
 
 
@@ -107,12 +117,34 @@ def _run_text(paragraph, keep_hidden: bool) -> str:
     return "".join(run.text for run in _own_runs(paragraph) if keep_hidden or not _is_hidden(run))
 
 
+def _runs_and_equations(paragraph) -> list:
+    """The paragraph's own runs and equations in reading order. An equation's letters are not run text."""
+    return [e for e in paragraph.iter(_RUN, _OMATH)
+            if next(e.iterancestors(_P)) is paragraph and not any(True for _ in e.iterancestors(_OMATH))]
+
+
+def _edge_equations(paragraph) -> tuple[int, int]:
+    """How many equations come before the paragraph's first words and after its last ones:
+    (1, 0) for "E = mc² links energy and mass", (0, 1) for "The mean is (a+b)/2." (a "." has no letters)."""
+    kinds = [("eq" if e.tag == _OMATH else "word" if any(ch.isalnum() for ch in e.text) else "")
+             for e in _runs_and_equations(paragraph) if e.tag == _OMATH or not _is_hidden(e)]
+    kinds = [kind for kind in kinds if kind]
+    if "word" not in kinds:
+        return 0, 0                                 # equations only: a display equation, not joined
+    first, last = kinds.index("word"), len(kinds) - 1 - kinds[::-1].index("word")
+    return first, len(kinds) - 1 - last
+
+
 def _script_text(paragraph) -> str | None:
-    """The paragraph's text with its superscript and subscript written out (O(n^2), H_2O, 2^n), or None
-    when it has none."""
+    """The paragraph's text with its superscript and subscript written out (O(n^2), H_2O, 2^n) and an
+    _EQUATION mark where each equation is (filled from its formula block later), or None when it has neither."""
     parts: list[str] = []
     found = False
-    for run in _own_runs(paragraph):
+    for run in _runs_and_equations(paragraph):
+        if run.tag == _OMATH:
+            parts.append(_EQUATION)                 # Word's runs carry the spaces around it
+            found = True
+            continue
         if _is_hidden(run):
             continue
         text = run.text
@@ -219,7 +251,7 @@ def _word_facts(path: Path) -> _WordFacts:
     has_headings = False
     title_lines: list[tuple[str, float]] = []    # (key, font size) of bold title lines
     styles_by_id = {style.style_id: style for style in word.styles}
-    paragraphs: list[tuple[str, str | None]] = []
+    paragraphs: list[_WordParagraph] = []
 
     def end_code_run() -> None:
         while lines and not lines[-1].strip():
@@ -250,7 +282,8 @@ def _word_facts(path: Path) -> _WordFacts:
         if any(True for _ in element.iterancestors(qn("w:tc"), qn("w:txbxContent"))):
             continue
         if letters := _letters(_run_text(element, keep_hidden=False)):
-            paragraphs.append((letters, _script_text(element)))
+            leading, trailing = _edge_equations(element)
+            paragraphs.append(_WordParagraph(letters, _script_text(element), leading, trailing))
         raw = _run_text(element, keep_hidden=False)
         paragraph_font = _style_font(style)
         mono = total = 0
@@ -376,26 +409,46 @@ def _letters(text: str) -> str:
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
-def _paragraph_span(blocks: list[Block], first: int, whole: str, slack: int) -> int:
+def _completes(rest: list[Block], whole: str, end: int) -> bool:
+    """Whether the next words (past any formula blocks) are the paragraph's last few letters: then a short
+    last word like "is" is part of the paragraph, not a superscript the cleaner dropped."""
+    if end >= len(whole):
+        return False
+    piece = next((_letters(block.text) for block in rest if block.kind != "formula"), "")
+    return bool(piece) and whole.endswith(piece) and whole.find(piece, end) >= end
+
+
+def _paragraph_span(blocks: list[Block], first: int, whole: str, slack: int, leading: int = 0,
+                    trailing: int = 0) -> int:
     """How many blocks from `first` make up the Word paragraph whose letters are `whole`; 0 if they don't.
 
     An equation inside the sentence comes as a formula block between two pieces (its letters are not in Word's
     run text). `slack` letters may be missing between pieces: a superscript "2" the cleaner dropped.
+    A paragraph that starts with `leading` equations starts with that many formula blocks, and one that ends
+    with `trailing` equations ends with that many. Word says so, so a display equation on its own line is
+    never pulled into the paragraph before or after it.
     """
+    lead = blocks[first:first + leading]
+    if len(lead) < leading or any(block.kind != "formula" for block in lead):
+        return 0
     end = 0
-    for count, block in enumerate(blocks[first:], start=1):
+    for count, block in enumerate(blocks[first + leading:], start=1):
         if block.kind == "formula" and count > 1:
             continue
         piece = _letters(block.text)
-        allowed = ("paragraph", "list_item", "heading", "caption") if count == 1 else ("paragraph", "list_item")
+        allowed = ("paragraph", "list_item") if count > 1 or leading else ("paragraph", "list_item", "heading",
+                                                                             "caption")
         if block.kind not in allowed or not piece:       # a heading or caption is matched only whole, to keep step
             return 0
         at = (0 if whole.startswith(piece) else -1) if count == 1 else whole.find(piece, end)
         if at < 0 or at - end > slack:
             return 0
         end = at + len(piece)
-        if len(whole) - end <= slack:
-            return count
+        if len(whole) - end <= slack and not _completes(blocks[first + leading + count:], whole, end):
+            tail = blocks[first + leading + count:first + leading + count + trailing]
+            if len(tail) < trailing or any(block.kind != "formula" for block in tail):
+                return 0
+            return leading + count + trailing
     return 0
 
 
@@ -410,7 +463,21 @@ def _joined(pieces: list[Block]) -> str:
     return out
 
 
-def _join_paragraphs(blocks: list[Block], paragraphs: list[tuple[str, str | None]]) -> list[Block]:
+def _with_equations(written: str, pieces: list[Block]) -> str:
+    """Word's text with ^ and _, each equation put back where Word has it (as $...$, like _joined).
+
+    When Word's equations and the formula blocks don't pair up one to one, the pieces are joined instead:
+    a superscript may then stay unmarked, but no equation is ever lost.
+    """
+    formulas = [block.text for block in pieces if block.kind == "formula"]
+    if written.count(_EQUATION) != len(formulas):
+        return _joined(pieces)
+    for latex in formulas:
+        written = written.replace(_EQUATION, f"${latex}$", 1)
+    return " ".join(written.split())
+
+
+def _join_paragraphs(blocks: list[Block], paragraphs: list[_WordParagraph]) -> list[Block]:
     """Make each Word paragraph that Docling cut into pieces one block again.
 
     Docling starts a new piece wherever the formatting changes inside a sentence: a link, a bold label
@@ -418,19 +485,22 @@ def _join_paragraphs(blocks: list[Block], paragraphs: list[tuple[str, str | None
     that is only "2" or "." was dropped by the cleaner, so "O(n2)" read "O(n" + ") time". Word's paragraphs
     are matched to the blocks in order by their letters; the pieces are joined with their own text (links
     and equations keep Docling's form), and a paragraph with superscript or subscript takes Word's text,
-    written with ^ and _. A paragraph that is already one block is left as it is.
+    written with ^ and _, with its equations put back in, and so does a paragraph with an equation (a "." after
+    the last equation is a piece the cleaner dropped). A paragraph may start or end with an equation.
+    A paragraph that is already one block is left as it is.
     """
     out = list(blocks)
     start = 0
-    for whole, written in paragraphs:
+    for whole, written, leading, trailing in paragraphs:
         for first in range(start, min(start + _JOIN_LOOKAHEAD, len(out))):
-            span = _paragraph_span(out, first, whole, _SCRIPT_SLACK if written else 0)
+            span = _paragraph_span(out, first, whole, _SCRIPT_SLACK if written else 0, leading, trailing)
             if not span:
                 continue
-            joinable = out[first].kind in ("paragraph", "list_item")
-            if joinable and (span > 1 or (written and written != out[first].text)):
-                text = written or _joined(out[first:first + span])
-                out[first:first + span] = [out[first].model_copy(update={"text": text})]
+            base = out[first + leading]                     # the first words: the joined block keeps their kind
+            pieces = out[first:first + span]
+            if base.kind in ("paragraph", "list_item") and (span > 1 or (written and written != base.text)):
+                text = _with_equations(written, pieces) if written else _joined(pieces)
+                out[first:first + span] = [base.model_copy(update={"text": text})]
             start = first + 1
             break
     return out

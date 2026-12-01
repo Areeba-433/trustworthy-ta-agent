@@ -9,7 +9,8 @@ from docx.shared import Pt
 from PIL import Image, ImageDraw
 from app.ingestion import messages
 from app.ingestion.contract import Block, Location
-from app.ingestion.loaders.docx import (_add_flowcharts, _drop_table_echoes, _drop_word_extras, _join_paragraphs,
+from app.ingestion.loaders.docx import (_EQUATION, _WordParagraph, _add_flowcharts, _drop_table_echoes, _drop_word_extras,
+                                        _join_paragraphs,
                                         _link_captions,
                                         _mark_captions, _mark_code, _promote_titles)
 from app.ingestion.loaders.docx_flowchart import HEADER as FLOWCHART_HEADER
@@ -364,11 +365,11 @@ def test_join_paragraphs_puts_the_pieces_docling_cut_back_together():
               _block("SUP_POWER: 2"), _block("n"), _block("grows faster than n"),
               _block("Read the"), _block("course page"), _block(", then"), _block("x^2", "formula"), _block("is shown."),
               _block("Next.")]
-    paragraphs = [(_letters_of("Intro."), None),
-                  (_letters_of("SUP_REAL: O(n2) real superscript run."), "SUP_REAL: O(n^2) real superscript run."),
-                  (_letters_of("SUP_POWER: 2n grows faster than n3."), "SUP_POWER: 2^n grows faster than n^3."),
-                  (_letters_of("Read the course page, then  is shown."), None),       # the equation is not run text
-                  (_letters_of("Next."), None)]
+    paragraphs = [_WordParagraph(_letters_of("Intro."), None, 0),
+                  _WordParagraph(_letters_of("SUP_REAL: O(n2) real superscript run."), "SUP_REAL: O(n^2) real superscript run.", 0),
+                  _WordParagraph(_letters_of("SUP_POWER: 2n grows faster than n3."), "SUP_POWER: 2^n grows faster than n^3.", 0),
+                  _WordParagraph(_letters_of("Read the course page, then  is shown."), None, 0),    # the equation is not run text
+                  _WordParagraph(_letters_of("Next."), None, 0)]
     out = _join_paragraphs(blocks, paragraphs)
     assert [b.text for b in out] == ["Intro.", "SUP_REAL: O(n^2) real superscript run.",
                                      "SUP_POWER: 2^n grows faster than n^3.",
@@ -377,9 +378,93 @@ def test_join_paragraphs_puts_the_pieces_docling_cut_back_together():
 
 def test_paragraphs_already_in_one_block_and_headings_are_left_alone():
     blocks = [_block("Arrays", "heading"), _block("Arrays store items."), _block("A second line.")]
-    paragraphs = [(_letters_of("Arrays"), None), (_letters_of("Arrays store items."), None),
-                  (_letters_of("A second line."), None)]
+    paragraphs = [_WordParagraph(_letters_of("Arrays"), None, 0), _WordParagraph(_letters_of("Arrays store items."), None, 0),
+                  _WordParagraph(_letters_of("A second line."), None, 0)]
     assert _join_paragraphs(blocks, paragraphs) == blocks
+
+
+def test_an_equation_in_a_paragraph_with_a_superscript_is_kept():
+    blocks = [_block("Memory grows as 2"), _block("n"), _block("while the cost is"), _block("a+b", "formula"),
+              _block("overall."), _block("Next.")]
+    paragraphs = [_WordParagraph(_letters_of("Memory grows as 2n while the cost is  overall."),
+                   f"Memory grows as 2^n while the cost is {_EQUATION} overall.", 0),
+                  _WordParagraph(_letters_of("Next."), None, 0)]
+    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == [
+        "Memory grows as 2^n while the cost is $a+b$ overall.", "Next."]
+
+
+def test_a_paragraph_that_starts_with_an_equation_is_joined():
+    blocks = [_block("Intro."), _block("E=mc^{2}", "formula"), _block("links energy and mass."), _block("Next.")]
+    paragraphs = [_WordParagraph(_letters_of("Intro."), None, 0), _WordParagraph(_letters_of(" links energy and mass."), None, 1),
+                  _WordParagraph(_letters_of("Next."), None, 0)]
+    out = _join_paragraphs(blocks, paragraphs)
+    assert [(b.kind, b.text) for b in out] == [("paragraph", "Intro."),
+                                               ("paragraph", "$E=mc^{2}$ links energy and mass."),
+                                               ("paragraph", "Next.")]
+
+
+def test_a_display_equation_is_not_pulled_into_the_paragraph_after_it():
+    blocks = [_block("x^{2}", "formula"), _block("Then the text goes on.")]
+    paragraphs = [_WordParagraph(_letters_of("Then the text goes on."), None, 0)]      # Word: no equation at its start
+    assert _join_paragraphs(blocks, paragraphs) == blocks
+
+
+def test_a_sentence_that_ends_with_an_equation_keeps_it_and_its_full_stop():
+    blocks = [_block("The mean of"), _block("a+b", "formula"), _block("is"), _block(r"\frac{a+b}{2}", "formula"),
+              _block("Next.")]                     # Docling's last piece "." had no letters: the cleaner dropped it
+    paragraphs = [_WordParagraph(_letters_of("The mean of  is ."), f"The mean of {_EQUATION} is {_EQUATION}.", 0, 1),
+                  _WordParagraph(_letters_of("Next."))]
+    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == [r"The mean of $a+b$ is $\frac{a+b}{2}$.",
+                                                                      "Next."]
+
+
+def test_a_display_equation_is_not_pulled_into_the_paragraph_before_it():
+    blocks = [_block("The average is:"), _block("x^{2}", "formula"), _block("Then the text goes on.")]
+    paragraphs = [_WordParagraph(_letters_of("The average is:")), _WordParagraph(_letters_of("Then the text goes on."))]
+    assert _join_paragraphs(blocks, paragraphs) == blocks
+
+
+def test_when_equations_do_not_pair_up_the_pieces_are_joined_and_nothing_is_lost():
+    blocks = [_block("Cost is"), _block("a+b", "formula"), _block("or"), _block("c", "formula"), _block("in total.")]
+    paragraphs = [_WordParagraph(_letters_of("Cost is  or  in total."), f"Cost is {_EQUATION} or in total.", 0)]   # one mark, two
+    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == ["Cost is $a+b$ or $c$ in total."]
+
+
+_MATH = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+
+
+def _equation(paragraph, omml):
+    """A real Word equation (OMML) at the end of the paragraph, like Insert > Equation."""
+    paragraph._p.append(parse_xml(f"<m:oMath {_MATH}>{omml}</m:oMath>"))
+
+
+_A_PLUS_B = "<m:r><m:t>a+b</m:t></m:r>"
+_E_MC2 = ("<m:r><m:t>E=m</m:t></m:r><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e>"
+          "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>")
+
+
+def test_word_equations_stay_in_their_sentence(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Equations", 1)
+        p = doc.add_paragraph("Memory grows as 2")
+        p.add_run("n").font.superscript = True
+        p.add_run(" while the cost is ")
+        _equation(p, _A_PLUS_B)
+        p.add_run(" overall.")
+        p = doc.add_paragraph()
+        _equation(p, _E_MC2)
+        p.add_run(" links energy and mass.")
+        p = doc.add_paragraph("The total is ")
+        _equation(p, _A_PLUS_B)
+        p.add_run(".")
+        doc.add_paragraph("A plain line.")
+    texts = [b.text for b in process(make_docx(build=build), "w25", "c1").parsed.blocks]
+    sup, lead, tail, plain = texts[-4:]
+    assert sup.startswith("Memory grows as 2^n while the cost is $") and sup.endswith("$ overall.")
+    assert "a+b" in sup
+    assert lead.startswith("$") and lead.endswith("$ links energy and mass.") and "mc" in lead
+    assert tail == "The total is $a+b$."
+    assert plain == "A plain line."
 
 
 def test_formatted_table_cells_repeated_after_the_table_are_dropped():
