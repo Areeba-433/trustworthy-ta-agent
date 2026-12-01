@@ -116,9 +116,13 @@ def mark_scripts(blocks: Sequence[Block], path: Path) -> list[Block]:
     finally:
         pdf.close()
     out, marked = [], 0
+    used: set[tuple[int, int]] = set()          # (page, run): a run is one place on the page, so it marks one block
     for block in blocks:
         if _may_hold_scripts(block):
-            text = _marked(block.text, [run for page in _pages(block) for run in runs.get(page, [])])
+            free = [((page, n), run) for page in _pages(block) for n, run in enumerate(runs.get(page, []))
+                    if (page, n) not in used]
+            text, taken = _marked(block.text, free)
+            used |= taken
             if text != block.text:
                 marked += 1
                 block = block.model_copy(update={"text": text})
@@ -308,15 +312,22 @@ def _footnote(chars: Sequence[tuple[_Glyph, str | None]], start: int, end: int) 
     return len(word) >= 3 and word.islower() and word not in _FUNCTIONS
 
 
-def _marked(text: str, runs: Sequence[_Run]) -> str:
+def _marked(text: str, runs: Sequence[tuple[tuple[int, int], _Run]]) -> tuple[str, set[tuple[int, int]]]:
     """`text` with each of the runs found in it written as a script: where the characters before, the script and
     the characters after follow each other in the text (spaces aside), an exponent gets a caret and an index an
-    underscore, both losing the space before them; a fraction is written numerator/denominator."""
+    underscore, both losing the space before them; a fraction is written numerator/denominator. Also the keys of
+    the runs it wrote.
+
+    A run is one place on the page, so it is written once: at its first place in the text not taken by another run.
+    Spaces are left out of the matching (Docling's spacing around a script is unreliable), so two places can read
+    alike: DataStructures.pdf page 22 prints log_A B (A lowered) above log AB (no script), and both read "logAB".
+    The block that comes first takes the run, the PDF's own order."""
     if not runs:
-        return text
+        return text, set()
     squeezed, where = _squeezed(text)
     edits: dict[tuple[int, int], str] = {}
-    for run in runs:
+    taken: set[tuple[int, int]] = set()
+    for key, run in runs:
         parts = [run.script, run.under] if run.kind == "/" else [run.script]
         core = _edge(run.before, at_end=False) + "".join(f"({_pattern(p)})" for p in parts)
         matches = list(re.finditer(core + _edge(run.after, at_end=True), squeezed))
@@ -343,11 +354,15 @@ def _marked(text: str, runs: Sequence[_Run]) -> str:
                                       or _wrapped(spelled[0]) else f"({spelled[0]})")
             if after < len(text) and text[after - 1].isspace() and text[after] not in ")]},.;:!?":
                 written += " "
-            edits.setdefault((first, after), written)
+            if (first, after) in edits:
+                continue                                 # another run of the same characters took this place
+            edits[(first, after)] = written
+            taken.add(key)
+            break
     for (start, end), written in sorted(edits.items(), reverse=True):
         if all(not (s < end and start < e) for s, e in edits if (s, e) != (start, end)):
             text = text[:start] + written + text[end:]
-    return text
+    return text, taken
 
 
 def _wrapped(text: str) -> bool:

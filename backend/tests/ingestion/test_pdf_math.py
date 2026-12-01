@@ -90,6 +90,22 @@ def test_a_script_at_the_end_of_a_block_is_found_without_the_next_block_s_words(
     assert _marked(path, "fragment is O(N 2 ):") == "fragment is O(N^2):"
 
 
+def test_a_script_marks_one_place_even_when_another_block_reads_the_same(tmp_path):
+    """DataStructures.pdf page 22 prints log_A B (A lowered) and below it log AB (no script). Spaces aside, both
+    read "logAB", so the lowered A went to both: log_AB means log base A of B. It belongs to the first only."""
+    path = _page(tmp_path, r"/F1 10 Tf 72 700 Td (log) Tj /F1 7 Tf -1.5 Ts (A) Tj /F1 10 Tf 0 Ts ( B = 1) Tj "
+                           r"0 -20 Td (log AB = 1) Tj")
+    blocks = mark_scripts([_block("log A B = 1", "formula"), _block("logAB = 1", "formula")], path)
+    assert [b.text for b in blocks] == ["log_A B = 1", "logAB = 1"]
+
+
+def test_the_same_script_printed_twice_is_marked_in_both_places(tmp_path):
+    path = _page(tmp_path, r"/F1 10 Tf 72 700 Td (O\(N) Tj /F1 7 Tf 3.6 Ts (2) Tj /F1 10 Tf 0 Ts (\)) Tj "
+                           r"0 -20 Td (O\(N) Tj /F1 7 Tf 3.6 Ts (2) Tj /F1 10 Tf 0 Ts (\)) Tj")
+    blocks = mark_scripts([_block("O(N 2 )"), _block("O(N 2 )")], path)
+    assert [b.text for b in blocks] == ["O(N^2)", "O(N^2)"]
+
+
 def test_a_footnote_s_mark_is_left_as_it_is(tmp_path):
     """Book page 188: "The basic B-tree³ is described here": the 3 is a footnote, not a power."""
     path = _page(tmp_path, r"/F1 10 Tf 72 700 Td (The basic B-tree) Tj /F1 7 Tf 3.6 Ts (3) Tj /F1 10 Tf 0 Ts "
