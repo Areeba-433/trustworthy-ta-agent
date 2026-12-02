@@ -5,8 +5,10 @@ picture for each image of the PDF that Docling left out entirely (a code screens
 link_figure_labels() gives a picture the "FIGURE 2.3" label Docling read as a heading or left loose,
 join_caption_lines() gives a caption back its description line, and split_long_headings() cuts a heading Docling
 made of a whole region back to the heading. list_headings() makes list items of the bullet points Docling took for
-headings, set_heading_levels() puts each heading under the bigger ones by its size, and name_chapters() calls each
-chapter's heading after the PDF's bookmark ("Chapter 9: Inheritance"). Then to_blocks() makes blocks,
+headings, false_headings() gives listing captions, numbered questions and lines in the code font Docling took for
+headings their own kind ("Listing 3.4: variable.cpp", "#include <iomanip>"), set_heading_levels() puts each
+heading under the bigger ones by its size, and name_chapters() calls each chapter's heading after the PDF's bookmark
+("Chapter 9: Inheritance"). Then to_blocks() makes blocks,
 restore_code_lines() gives code listings their lines back and tells code from sentences by font, mark_exponents()
 keeps the exponent of a power of ten ("10^308"), restore_symbols() writes a math symbol Docling got only the name
 of ("Theta1" -> "Θ"), mark_scripts() keeps every other exponent, index and small fraction ("O(N^2)", "A_1",
@@ -41,7 +43,8 @@ from app.ingestion.pdf_labels import drop_blank_page_notes, theorem_labels
 from app.ingestion.pdf_math import mark_scripts, restore_symbols
 from app.ingestion.pdf_order import order_by_position
 from app.ingestion.pdf_slides import as_slides, is_slides, keep_line_breaks
-from app.ingestion.pdf_structure import join_page_listings, list_headings, name_chapters, set_heading_levels
+from app.ingestion.pdf_structure import (false_headings, join_page_listings, list_headings, name_chapters,
+                                        set_heading_levels)
 from app.ingestion.registry import register
 from app.ingestion.storage import Timer
 
@@ -70,6 +73,8 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         split_long_headings(conversion.document, path)
     with timer("list_headings"):
         list_headings(conversion.document)
+    with timer("false_headings"):
+        false_headings(conversion.document, path)
     with timer("heading_levels"):
         set_heading_levels(conversion.document, path)
     with timer("chapters"):
