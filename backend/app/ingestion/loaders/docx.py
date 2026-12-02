@@ -21,6 +21,10 @@ Word equations (OMML) arrive from Docling as exact LaTeX, so they need no Mathpi
 formula after Mathpix: a display equation is a formula block with text "(a + b)/2", extra["latex"] = Docling's
 LaTeX and extra["formula_from"] = "omml"; an inline equation stays in its sentence ("costs O(n^2) in the worst
 case"), and its paragraph gets extra["inline_latex"] = each equation's LaTeX in order, and the same formula_from.
+An old equation (Equation Editor 3.0 or MathType, an embedded object) reaches Docling only as its preview picture.
+docx_old_equations.py finds each one in the Word file and, when Mathpix is on (FORMULA_OCR=mathpix), reads its
+picture; it then becomes a formula block like a PDF formula after Mathpix (formula_from = "mathpix"). One that is
+not read leaves the file "degraded", with a message telling the teacher how to convert it.
 Pictures add no text of their own (no OCR): to_blocks() keeps each one as a "[Figure]" block with its figure_id.
 Stage times go into quality.seconds_taken (docx_*), next to the dispatcher's.
 """
@@ -36,13 +40,16 @@ from docx.oxml.ns import nsmap, qn
 from docx.text.paragraph import Paragraph
 from docling_core.types.doc import DoclingDocument, GroupItem, TableItem
 
+from app.ingestion import messages
 from app.ingestion.cleaning.common import clean_text, detect_lang, title_from_filename
 from app.ingestion.contract import Block, ParsedDocument, ResourceMeta
 from app.ingestion.converter import PARSER, PARSER_VERSION, convert
 from app.ingestion.docling_blocks import to_blocks
-from app.ingestion.latex_notation import latex_to_plain
 from app.ingestion.documents import parsed_document
+from app.ingestion.latex_notation import latex_to_plain
 from app.ingestion.loaders.docx_flowchart import Flowchart, read_flowcharts
+from app.ingestion.loaders.docx_old_equations import OldEquation, find_old_equations, read_old_equations
+from app.ingestion.mathpix import formula_reader
 from app.ingestion.registry import register
 from app.ingestion.storage import Timer
 
@@ -63,6 +70,7 @@ _RUN_SCRIPT = f'{qn("w:rPr")}/{qn("w:vertAlign")}'           # superscript / sub
 _SCRIPT_MARK = {"superscript": "^", "subscript": "_"}       # O(n^2), H_2O: how a raised or lowered run is written
 _SCRIPT_SLACK = 3                           # letters: the raised/lowered text Docling may leave out, per gap
 _OMATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"    # a Word equation (OMML)
+_ANCHOR_LOOKAHEAD = 200                     # blocks: how far ahead the paragraph an old equation goes after is looked for
 _EQUATION = "\ue000"                        # where an equation sits in Word's written text: never in real text
 _JOIN_LOOKAHEAD = 60                        # blocks: how far ahead a Word paragraph's pieces are looked for
 _RUN_BOLD, _RUN_SIZE = f'{qn("w:rPr")}/{qn("w:b")}', f'{qn("w:rPr")}/{qn("w:sz")}'
@@ -93,6 +101,8 @@ class _WordFacts(NamedTuple):
     titles: list[tuple[str, int]]   # bold title lines (key, level), only for a file without any heading style
     paragraphs: list[_WordParagraph]   # each body paragraph: (its letters, its text written out with ^ and _
                                                # when it has superscript or subscript, else None)
+    old_equations: tuple[OldEquation, ...] = ()     # Equation Editor 3.0 / MathType objects (docx_old_equations)
+    pictures_expected: int = -1     # Docling pictures the body should give; -1 when that can't be worked out
 
 
 def _norm(text: str) -> str:
@@ -327,8 +337,9 @@ def _word_facts(path: Path) -> _WordFacts:
     if not has_headings:                    # a file with real headings keeps its bold lines as paragraphs
         sizes = sorted({size for _, size in title_lines}, reverse=True)
         titles = [(key, min(sizes.index(size) + 1, _TITLE_LEVELS)) for key, size in title_lines]
+    old_equations, pictures = find_old_equations(word)
     return _WordFacts(captions=captions, skipped=skipped, visible=visible, code=code, titles=titles,
-                      paragraphs=paragraphs)
+                      paragraphs=paragraphs, old_equations=tuple(old_equations), pictures_expected=pictures)
 
 
 def _drop_word_extras(blocks: list[Block], skipped: Counter[str]) -> list[Block]:
@@ -532,6 +543,56 @@ def _plain_formulas(blocks: list[Block]) -> list[Block]:
             if block.kind == "formula" and "latex" not in block.extra else block for block in blocks]
 
 
+def _anchor(blocks: list[Block], start: int, letters: str) -> int | None:
+    """The block an old equation goes after: the first from `start` holding the paragraph's letters; -1 for an
+    equation before any words (it goes first); None if the paragraph is not found."""
+    if not letters:
+        return -1
+    for n in range(start, min(start + _ANCHOR_LOOKAHEAD, len(blocks))):
+        if blocks[n].kind not in ("formula", "figure") and letters in _letters(blocks[n].text):
+            return n
+    return None
+
+
+def _add_old_equations(blocks: list[Block], equations: tuple[OldEquation, ...], latex: list[str | None],
+                       pictures_sure: bool) -> tuple[list[Block], int]:
+    """Each old equation read becomes a formula block, written like a PDF formula after Mathpix: plain notation,
+    extra["latex"], extra["formula_from"] = "mathpix". An inline one goes right after its sentence (not inside it:
+    Docling's text has no mark where it stood), one on its own line after the paragraph before it. Its Docling
+    picture, a "[Figure]" with no words (or nothing, when the picture was icon-sized), is taken out when the count
+    of pictures agrees. Returns the blocks and how many equations are still missing."""
+    out, drop = list(blocks), set()
+    missing, cursor, last_at, run = 0, 0, None, 0
+    for equation, tex in zip(equations, latex):
+        at = _anchor(out, cursor, equation.after) if tex is not None and equation.after is not None else None
+        if at is None:
+            missing += 1
+            continue
+        run = run + 1 if at == last_at else 1                    # several after one paragraph keep their order
+        near = out[max(at, 0)] if out else None
+        if near is None:
+            missing += 1
+            continue
+        out.insert(at + run, Block(seq=0, kind="formula", text=_plain(tex), heading_path=near.heading_path,
+                                   loc=near.loc, lang=near.lang, extra={"latex": tex, "formula_from": "mathpix"}))
+        last_at, cursor = at, max(at, 0)
+        if pictures_sure and equation.picture is not None:
+            drop.add(f"#/pictures/{equation.picture}")
+    return [b for b in out if not (b.kind == "figure" and b.extra.get("ref") in drop)], missing
+
+
+def _docling_images(doc: DoclingDocument) -> dict[int, object]:
+    """Docling's picture N -> its image (PIL), for the pictures it could draw."""
+    images = {}
+    for n, picture in enumerate(doc.pictures):
+        try:
+            if picture.image is not None and (image := picture.image.pil_image) is not None:
+                images[n] = image
+        except Exception:                       # a picture Docling stored badly: just not used
+            continue
+    return images
+
+
 def _table_cell_refs(doc: DoclingDocument) -> set[str]:
     """Ids of the texts Docling keeps under a table: the formatted words of a cell, already in the table."""
     refs: set[str] = set()
@@ -696,13 +757,23 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         blocks = _plain_formulas(blocks)
         blocks = _mark_captions(blocks, facts.captions)
         blocks = _promote_titles(blocks, facts.titles, title)
+    missing = 0
+    if facts.old_equations:
+        with timer("docx_old_equations"):       # Mathpix, when FORMULA_OCR=mathpix; answers are cached
+            sure = facts.pictures_expected == len(conversion.document.pictures)
+            latex = read_old_equations(list(facts.old_equations),
+                                       _docling_images(conversion.document) if sure else {}, formula_reader())
+            blocks, missing = _add_old_equations(blocks, facts.old_equations, latex, sure)
     with timer("docx_flowcharts"):
         charts = _flowcharts(path)
         if charts:
             blocks, _ = _add_flowcharts(blocks, charts, _shape_text_refs(conversion.document))
+    problems = [*conversion.problems]
+    if missing:                                 # their content is missing, so the status drops to "degraded"
+        problems.append(messages.old_equations(missing))
     doc = parsed_document(
         meta, title=title, blocks=blocks, parser=PARSER, parser_version=PARSER_VERSION,
-        units_total=len(blocks), problems=conversion.problems,
+        units_total=len(blocks), problems=problems,
     )
     doc.quality.seconds_taken.update(timer.seconds)
     return doc

@@ -14,6 +14,8 @@ from app.ingestion.loaders.docx import (_EQUATION, _WordParagraph, _add_flowchar
                                         _link_captions,
                                         _mark_captions, _mark_code, _promote_titles)
 from app.ingestion.loaders.docx_flowchart import HEADER as FLOWCHART_HEADER
+from app.ingestion.loaders.docx_old_equations import find_old_equations
+from app.ingestion.mathpix import NotAFormula
 from app.ingestion.loaders.docx_flowchart import Flowchart, read_flowcharts
 from app.ingestion.pipeline import process
 
@@ -482,6 +484,119 @@ def test_a_display_equation_is_a_formula_block_in_plain_notation_with_its_latex(
     assert formula.text == "(a + b)/2"
     assert formula.extra["formula_from"] == "omml" and "frac" in formula.extra["latex"]
     assert [b.text for b in blocks if b.kind == "paragraph"] == ["The average is:", "The text goes on."]
+
+
+_OLE_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+           'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" '
+           'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+
+
+def _ole_object(prog_id, n=1, preview_rid=None):
+    """An embedded object the way Word stores one (w:object with o:OLEObject), without its binary part; with
+    preview_rid, its preview picture (v:imagedata) is that image part."""
+    preview = f'<v:imagedata r:id="{preview_rid}" o:title=""/>' if preview_rid else ""
+    return (f'<w:r {_OLE_NS}><w:object><v:shape id="_x0000_i10{n:02d}" style="width:150pt;height:45pt">{preview}'
+            f'</v:shape><o:OLEObject Type="Embed" ProgID="{prog_id}" ShapeID="_x0000_i10{n:02d}" '
+            f'DrawAspect="Content" ObjectID="_10{n:02d}"/></w:object></w:r>')
+
+
+def test_old_equation_objects_are_found_and_other_objects_are_not(make_docx):
+    def build(doc):
+        doc.add_paragraph("Before.")
+        for n, prog_id in enumerate(["Equation.3", "Equation.DSMT4", "Excel.Sheet.12"], start=1):
+            doc.add_paragraph()._p.append(parse_xml(_ole_object(prog_id, n)))
+    equations, _ = find_old_equations(Document(make_docx(build=build)))
+    assert [(e.after, e.inline, e.preview) for e in equations] == [("before", False, None)] * 2
+
+
+class _FakeMathpix:
+    """Stands in for Mathpix: answers every picture with the same LaTeX and counts the pictures it was sent."""
+    name = "fake-mathpix"
+
+    def __init__(self, latex=r"\pi r^{2}", error=None):
+        self.latex, self.error, self.sent = latex, error, 0
+
+    def read(self, png):
+        assert png.startswith(b"\x89PNG")                     # Mathpix is always sent a PNG
+        self.sent += 1
+        if self.error:
+            raise self.error
+        return self.latex
+
+
+def _old_equation_file(make_docx, tmp_path, inline=False):
+    preview = _text_picture(tmp_path / "preview.png", ["A = pi r^2"])
+    def build(doc):
+        doc.add_heading("Circles", 1)
+        rid, _ = doc.part.get_or_add_image(str(preview))
+        if inline:
+            p = doc.add_paragraph("The area is ")
+            p._p.append(parse_xml(_ole_object("Equation.3", 1, rid)))
+            p.add_run(" for any circle.")
+        else:
+            doc.add_paragraph("The area of a circle is:")
+            doc.add_paragraph()._p.append(parse_xml(_ole_object("Equation.3", 1, rid)))
+        doc.add_paragraph("The text goes on after the equation.")
+    return make_docx(build=build)
+
+
+def test_an_old_equation_is_read_with_mathpix_and_becomes_a_formula_block(make_docx, data_dir, word_tokens,
+                                                                           tmp_path, monkeypatch):
+    reader = _FakeMathpix()
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: reader)
+    path = _old_equation_file(make_docx, tmp_path)
+    result = process(path, "w29", "c1")
+    assert (result.status, result.warnings) == ("ok", [])
+    blocks = [b for b in result.parsed.blocks if b.kind != "heading"]
+    assert [(b.kind, b.text) for b in blocks] == [("paragraph", "The area of a circle is:"), ("formula", "πr^2"),
+                                                  ("paragraph", "The text goes on after the equation.")]
+    assert blocks[1].extra == {"latex": r"\pi r^{2}", "formula_from": "mathpix"}   # its [Figure] is gone too
+    process(path, "w30", "c1")
+    assert reader.sent == 1                                   # the answer is kept: a file is paid for once
+
+
+def test_an_inline_old_equation_goes_right_after_its_sentence(make_docx, data_dir, word_tokens, tmp_path,
+                                                              monkeypatch):
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: _FakeMathpix())
+    result = process(_old_equation_file(make_docx, tmp_path, inline=True), "w31", "c1")
+    blocks = [(b.kind, b.text) for b in result.parsed.blocks if b.kind != "heading"]
+    assert blocks == [("paragraph", "The area is for any circle."), ("formula", "πr^2"),
+                      ("paragraph", "The text goes on after the equation.")]
+
+
+def test_an_old_equation_mathpix_cannot_read_keeps_its_picture_and_tells_the_teacher(make_docx, data_dir,
+                                                                                      word_tokens, tmp_path,
+                                                                                      monkeypatch):
+    reader = _FakeMathpix(error=NotAFormula("no single formula"))
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: reader)
+    result = process(_old_equation_file(make_docx, tmp_path), "w32", "c1")
+    assert (result.status, result.warnings) == ("degraded", [messages.old_equations(1)])
+    assert [b.kind for b in result.parsed.blocks].count("figure") == 1 and reader.sent == 1
+
+
+def test_without_mathpix_an_old_equation_is_not_sent_and_the_teacher_is_told(make_docx, data_dir, word_tokens,
+                                                                             tmp_path, monkeypatch):
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: None)     # FORMULA_OCR off: default
+    result = process(_old_equation_file(make_docx, tmp_path), "w33", "c1")
+    assert (result.status, result.warnings) == ("degraded", [messages.old_equations(1)])
+
+
+def test_a_file_with_an_old_equation_tells_the_teacher(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Old equations", 1)
+        doc.add_paragraph("The area of a circle is:")
+        doc.add_paragraph()._p.append(parse_xml(_ole_object("Equation.3")))
+        doc.add_paragraph("The text goes on after the equation.")
+    result = process(make_docx(build=build), "w27", "c1")
+    assert result.status == "degraded"
+    assert result.warnings == [messages.old_equations(1)]
+    assert [b.text for b in result.parsed.blocks if b.kind == "paragraph"] == [
+        "The area of a circle is:", "The text goes on after the equation."]
+
+
+def test_a_file_without_old_equations_has_no_such_warning(make_docx, data_dir, word_tokens):
+    result = process(make_docx(build=_lecture), "w28", "c1")
+    assert (result.status, result.warnings) == ("ok", [])
 
 
 def test_formatted_table_cells_repeated_after_the_table_are_dropped():

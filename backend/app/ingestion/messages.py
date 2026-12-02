@@ -57,3 +57,12 @@ def formulas_not_read(not_read: int, sent: int) -> str:
         return "1 formula with fractions or sums could not be read exactly; answers about it may be less precise."
     return (f"{not_read} of {sent} formulas with fractions or sums could not be read exactly; answers about them may "
             "be less precise.")
+
+
+def old_equations(count: int) -> str:
+    """Word files only: equations made with Equation Editor 3.0 or MathType are embedded objects, not Word equations,
+    so their content is not read and questions about them can't be answered. The teacher can convert them."""
+    which, it, them = ("1 equation was", "it", "it") if count == 1 else (f"{count} equations were", "they", "them")
+    return (f"{which} made with an old equation editor (Equation Editor 3.0 or MathType), so {it} can't be read and "
+            f"questions about {them} can't be answered. Retype {them} with Insert > Equation in Word (or convert "
+            f"{them} in MathType), then upload the file again.")
