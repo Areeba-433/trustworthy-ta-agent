@@ -61,12 +61,15 @@ def _heading_fonts(headings: list[SectionHeaderItem], pdf: pdfium.PdfDocument,
     return {font for font, n in letters.items() if total and n >= _FONT_SHARE * total}
 
 
-def _found_lines(item: SectionHeaderItem, pdf: pdfium.PdfDocument, pages: dict[int, _Page | None]
+def _found_lines(item: SectionHeaderItem, pdf: pdfium.PdfDocument, pages: dict[int, _Page | None],
+                 fonts: dict[str, bool] | None = None
                  ) -> tuple[list[list[_Char]], list[int], tuple[float, float], _Page] | None:
     """(the PDF's lines in the item's box, how many of Docling's words each holds, the shift from Docling's
-    coordinates to pdfium's, the page), or None when the box does not hold exactly Docling's words."""
+    coordinates to pdfium's, the page), or None when the box does not hold exactly Docling's words. With `fonts`
+    ({font name: fixed-width?}), each character says whether its font is fixed-width; `pages` must then be read
+    with the same fonts."""
     prov = item.prov[0]
-    page = _page(pdf, pages, prov.page_no, None)
+    page = _page(pdf, pages, prov.page_no, fonts)
     words = [_ascii(word) for word in item.text.split()]
     if page is None or not words:
         return None
