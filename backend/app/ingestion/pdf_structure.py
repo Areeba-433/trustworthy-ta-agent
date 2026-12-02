@@ -155,6 +155,28 @@ def set_heading_levels(doc: DoclingDocument, path: Path) -> int:
     return measured
 
 
+def title_page_heading(doc: DoclingDocument) -> int:
+    """Make a paragraph of the book's title when Docling read it as a heading above every chapter: the first
+    heading of all, the only one of the top level, alone on its page. PF1.pdf's title page prints "Fundamentals of"
+    biggest of all, so it became level 1, the chapters level 2, and it headed every chunk's section path. The
+    book's title already starts every path (document_title()). A first heading that shares its page with others
+    (a lecture's title above its first section), or a top level many headings share (DataStructures.pdf's
+    chapters), stays. Changes `doc` in place; returns 1 when the title became a paragraph, else 0."""
+    headings = [item for item, _ in doc.iterate_items(included_content_layers={ContentLayer.BODY})
+                if isinstance(item, SectionHeaderItem) and item.text.strip() and item.prov]
+    if len(headings) < 2:
+        return 0
+    title, top = headings[0], min(item.level for item in headings)
+    page = title.prov[0].page_no
+    if title.level != top or any(item.level == top or item.prov[0].page_no == page for item in headings[1:]):
+        return 0
+    doc.insert_text(sibling=title, label=DocItemLabel.TEXT, text=title.text, orig=title.orig or title.text,
+                    prov=title.prov[0].model_copy(), after=False)
+    title.content_layer = ContentLayer.FURNITURE
+    logger.info("the title page's heading %r made a paragraph", title.text)
+    return 1
+
+
 def _headings(doc: DoclingDocument) -> list[SectionHeaderItem]:
     return [item for item in doc.texts if isinstance(item, SectionHeaderItem)
             and item.content_layer == ContentLayer.BODY and item.text.strip()]

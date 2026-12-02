@@ -1,4 +1,5 @@
-"""split_long_headings(): a heading that Docling made of a whole region is cut back to the heading itself.
+"""split_long_headings(): a heading that Docling made of a whole region is cut back to the heading itself;
+respace_headings(): a heading gets back the spaces Docling lost between its words.
 
 On book page 351 Docling labelled everything from the last line of a program's output to the bottom of the page as
 one heading: 164 words, the COUNTPP3 listing among them. As a heading it would lose the listing's lines, and it would
@@ -47,6 +48,73 @@ def split_long_headings(doc: DoclingDocument, path: Path) -> int:
         pdf.close()
     logger.info("%d too-long headings cut back to their heading lines", cut)
     return cut
+
+
+def respace_headings(doc: DoclingDocument, path: Path) -> int:
+    """Put back the spaces Docling lost between a heading's words: PF1.pdf's "8.6 RandomNumbers" (page 211), "13.5
+    Better PseudorandomNumber Generation" (page 383), "16.6 Convenient High-quality PseudorandomNumbers" (page 479).
+    pdfium has a space there (one it adds where the gap is a word's). The PDF's characters in the heading's box must
+    be Docling's characters exactly, spaces aside; then a space goes between two letters or digits wherever pdfium
+    has one and Docling has none.
+    Only spaces are added, nothing else changes. Changes `doc` in place; returns how many headings were respaced.
+
+    Runs before set_heading_levels(), which measures a heading only where the PDF has exactly its words."""
+    headings = [item for item in doc.texts if isinstance(item, SectionHeaderItem)
+                and item.content_layer == ContentLayer.BODY and len(item.prov) == 1 and item.text.strip()]
+    if not headings:
+        return 0
+    pages: dict[int, _Page | None] = {}
+    respaced = 0
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        for item in headings:
+            page = _page(pdf, pages, item.prov[0].page_no, None)
+            if page is None:
+                continue
+            for box in _boxes(item.prov[0].bbox, page):
+                words = _spaced_words([c for c in page.chars if _inside(c, box)])
+                text = _with_spaces(item.text, words)
+                if text is not None:
+                    if text != item.text:
+                        item.text = text
+                        respaced += 1
+                    break
+    finally:
+        pdf.close()
+    logger.info("%d headings got back the spaces between their words", respaced)
+    return respaced
+
+
+def _spaced_words(chars: list[_Char]) -> list[str]:
+    """The characters' words, line by line, where pdfium has a space between them."""
+    words: list[str] = []
+    for line in _lines(chars):
+        for n, c in enumerate(line):
+            if n == 0 or c.spaced:
+                words.append("")
+            words[-1] += c.text
+    return [word for word in map(_ascii, words) if word]
+
+
+def _with_spaces(text: str, words: list[str]) -> str | None:
+    """The text with a space added between two letters or digits wherever the PDF's words have one and the text
+    has none (not beside a sign: pdfium spaces out the raised star of DataStructures.pdf's "log*N"); None when the
+    words' characters are not the text's, spaces aside."""
+    if not words or "".join(words) != _ascii("".join(text.split())):
+        return None
+    ends, total = set(), 0
+    for word in words[:-1]:
+        total += len(word)
+        ends.add(total)
+    out, count = [], 0
+    for n, ch in enumerate(text):
+        out.append(ch)
+        if ch.isspace():
+            continue
+        count += len(_ascii(ch))
+        if count in ends and n + 1 < len(text) and ch.isalnum() and text[n + 1].isalnum():
+            out.append(" ")
+    return "".join(out)
 
 
 def _heading_fonts(headings: list[SectionHeaderItem], pdf: pdfium.PdfDocument,
