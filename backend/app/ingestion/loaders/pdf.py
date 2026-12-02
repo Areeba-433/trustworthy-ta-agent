@@ -9,11 +9,13 @@ headings, false_headings() gives listing captions, numbered questions and lines 
 headings their own kind ("Listing 3.4: variable.cpp", "#include <iomanip>"), set_heading_levels() puts each
 heading under the bigger ones by its size, and name_chapters() calls each chapter's heading after the PDF's bookmark
 ("Chapter 9: Inheritance"). Then to_blocks() makes blocks,
-restore_code_lines() gives code listings their lines back and tells code from sentences by font, mark_exponents()
-keeps the exponent of a power of ten ("10^308"), restore_symbols() writes a math symbol Docling got only the name
-of ("Theta1" -> "Θ"), mark_scripts() keeps every other exponent, index and small fraction ("O(N^2)", "A_1",
-"1/2"), read_formulas() has a display formula with stacked parts read from its picture when FORMULA_OCR is on
-("S = 1/(1 - A)"), order_by_position() puts what stands higher on a page first,
+restore_code_lines() gives code listings their lines back and tells code from sentences by font,
+remove_page_lines() takes out the lines printed in the margin of most pages that Docling left in the text (PF1.pdf's
+footer "©2015 Richard L. Halterman"), mark_exponents() keeps the exponent of a power of ten ("10^308"),
+restore_symbols() writes a math symbol Docling got only the name of ("Theta1" -> "Θ"), mark_scripts() keeps every
+other exponent, index and small fraction ("O(N^2)", "A_1", "1/2"), read_formulas() has a display formula with
+stacked parts read from its picture when FORMULA_OCR is on ("S = 1/(1 - A)"), order_by_position() puts what
+stands higher on a page first,
 drop_blank_page_notes() takes "This page intentionally left blank" out, theorem_labels() makes a paragraph of a
 theorem's label Docling read as a heading ("Proof", "Lemma 7.2"),
 as_slides() keeps one heading per slide when the PDF is slides (every page wider than tall) and keep_line_breaks()
@@ -36,7 +38,8 @@ from app.ingestion.pdf_exponents import mark_exponents
 from app.ingestion.mathpix import formula_reader
 from app.ingestion.pdf_figures import join_caption_lines, link_figure_labels, mark_figures
 from app.ingestion.pdf_formulas import read_formulas
-from app.ingestion.pdf_furniture import remove_chapter_tabs, remove_contents_and_index, remove_running_heads
+from app.ingestion.pdf_furniture import (remove_chapter_tabs, remove_contents_and_index, remove_page_lines,
+                                         remove_running_heads)
 from app.ingestion.pdf_headings import split_long_headings
 from app.ingestion.pdf_images import add_missed_pictures
 from app.ingestion.pdf_labels import drop_blank_page_notes, theorem_labels
@@ -83,6 +86,8 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         blocks = to_blocks(conversion.document, "pdf", title)
     with timer("code_lines"):
         blocks = restore_code_lines(blocks, conversion.document, path)
+    with timer("page_lines"):
+        blocks = remove_page_lines(blocks, conversion.document, path)
     with timer("exponents"):
         blocks = mark_exponents(blocks, path)
     with timer("symbols"):

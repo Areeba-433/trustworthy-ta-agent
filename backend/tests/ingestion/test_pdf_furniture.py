@@ -1,4 +1,5 @@
-"""remove_chapter_tabs(): the chapter tab on a page's edge ("9 INHERITANCE") never becomes course content."""
+"""remove_chapter_tabs(): the chapter tab on a page's edge ("9 INHERITANCE") never becomes course content; nor do
+the contents and index pages, a front-matter running head, or a footer printed on most pages."""
 from collections import Counter
 
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, ProvenanceItem,
@@ -8,7 +9,9 @@ from app.ingestion.converter import Conversion
 from app.ingestion.dispatcher import ingest_file
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.loaders import pdf
-from app.ingestion.pdf_furniture import chapter_tabs, remove_chapter_tabs, remove_running_heads, tab_characters
+from app.ingestion.pdf_furniture import (chapter_tabs, page_lines, remove_chapter_tabs, remove_page_lines,
+                                         remove_running_heads, tab_characters)
+from conftest import write_pdf
 
 
 # Where Docling puts an item, in points from the page's top-left corner, as it measures
@@ -247,7 +250,7 @@ def test_the_pdf_loader_leaves_the_tab_out(chapter_tab_pdf, monkeypatch, data_di
     monkeypatch.setattr(pdf, "convert", docling_with_the_tab)
     doc = ingest_file(chapter_tab_pdf, "r1", "c1")
     assert [b.text for b in doc.blocks] == ["Inheritance lets a class reuse another class."]
-    assert "chapter_tabs" in doc.quality.seconds_taken
+    assert {"chapter_tabs", "page_lines"} <= set(doc.quality.seconds_taken)
 
 
 # ======================================================================== contents and index pages
@@ -330,3 +333,82 @@ def test_a_book_without_a_document_index_is_left_as_it_is():
     doc = DoclingDocument(name="b")
     doc.add_text(DocItemLabel.TEXT, "A loop repeats its body.", prov=_prov(1))
     assert remove_contents_and_index(doc) == 0
+
+
+# ======================================================================== lines printed on most pages
+
+def _footer_pdf(tmp_path, pages=4, footer_on=None):
+    """A book whose pages print a footer in two pieces, as PF1.pdf does: "©2015 Book Author" at the left and the
+    draft's date at the right, 50 points over the bottom edge. `footer_on`: the pages that print it (all by default)."""
+    content = []
+    for n in range(1, pages + 1):
+        text = f"BT /F1 11 Tf 72 700 Td (Body text of page {n}.) Tj ET"
+        if footer_on is None or n in footer_on:
+            text += (f" BT /F1 8 Tf 72 50 Td (©2015 Book Author) Tj ET"
+                     f" BT /F1 8 Tf 420 50 Td (Draft date: May {n}, 2015) Tj ET")
+        content.append(text)
+    return write_pdf(tmp_path / "book.pdf", content, fonts=("Times-Roman",))
+
+
+def _book(pages: int) -> DoclingDocument:
+    from docling_core.types.doc import Size
+    doc = DoclingDocument(name="book")
+    for n in range(1, pages + 1):
+        doc.add_page(page_no=n, size=Size(width=595, height=842))
+    return doc
+
+
+_TO_FOOTER = BoundingBox(l=72, t=130, r=530, b=796, coord_origin=CoordOrigin.TOPLEFT)    # the column down to the footer
+_FOOTER = BoundingBox(l=72, t=780, r=530, b=796, coord_origin=CoordOrigin.TOPLEFT)
+
+
+def test_the_footer_most_pages_print_is_found_with_where_it_stands(tmp_path):
+    lines = page_lines(_footer_pdf(tmp_path))
+    assert sorted(lines) == [1, 2, 3, 4]
+    assert [line.text for line in lines[2]] == ["©2015 Book Author", "Draft date: May 2, 2015"]
+    assert all(770 < line.top < line.bottom < 800 for line in lines[2])      # from the top edge, as Docling measures
+
+
+def test_a_line_on_few_pages_is_no_footer(tmp_path):
+    assert page_lines(_footer_pdf(tmp_path, footer_on={2})) == {}
+
+
+def test_the_footer_goes_from_the_text_and_the_words_elsewhere_stay(tmp_path):
+    """PF1.pdf: the footer as a paragraph of its own, in either order (pages 65, 424), joined to the sentence above it
+    (page 624: "on most systems prints ©2015 Richard L. Halterman"), and its words in a sentence away from it."""
+    doc = _book(4)
+    doc.add_text(DocItemLabel.TEXT, "Body text of page 1. ©2015 Book Author", prov=_prov(1, _TO_FOOTER))
+    doc.add_text(DocItemLabel.TEXT, "©2015 Book Author Draft date: May 2, 2015", prov=_prov(2, _FOOTER))
+    doc.add_text(DocItemLabel.TEXT, "Draft date: May 3, 2015 © 2015 Book Author", prov=_prov(3, _FOOTER))
+    doc.add_text(DocItemLabel.TEXT, "We thank ©2015 Book Author", prov=_prov(4))                  # high on the page
+    doc.add_text(DocItemLabel.TEXT, "A ©2015 Book Author B", prov=_prov(4, _TO_FOOTER))          # not at an end
+    blocks = remove_page_lines(to_blocks(doc, "pdf", "Book"), doc, _footer_pdf(tmp_path))
+    assert [b.text for b in blocks] == ["Body text of page 1.", "We thank ©2015 Book Author", "A ©2015 Book Author B"]
+    assert [b.seq for b in blocks] == [0, 1, 2]
+
+
+def test_a_listing_keeps_its_indentation_when_the_footer_goes(tmp_path):
+    doc = _book(4)
+    doc.add_code("    total += n;\n}\n©2015 Book Author", prov=_prov(1, _TO_FOOTER))
+    blocks = remove_page_lines(to_blocks(doc, "pdf", "Book"), doc, _footer_pdf(tmp_path))
+    assert [b.text for b in blocks] == ["    total += n;\n}"]
+
+
+def test_a_block_made_of_two_items_loses_the_footer_one_of_them_reaches(tmp_path):
+    """restore_code_lines() joins a run Docling cut into items (PF1.pdf page 327); the block keeps the first one's id,
+    whose box is higher on the page."""
+    doc = _book(4)
+    first = doc.add_text(DocItemLabel.TEXT, "you can invoke it", prov=_prov(1))
+    second = doc.add_text(DocItemLabel.TEXT, "©2015 Book Author", prov=_prov(1, _FOOTER))
+    block = to_blocks(doc, "pdf", "Book")[0]
+    block = block.model_copy(update={"text": "©2015 Book Author",
+                                     "extra": {**block.extra, "merged_from": [first.self_ref, second.self_ref]}})
+    assert remove_page_lines([block], doc, _footer_pdf(tmp_path)) == []
+
+
+def test_a_title_like_the_running_head_but_bigger_stays(tmp_path):
+    """A guide's first page shows its title in big letters where the other pages print it small as a running head."""
+    pages = ["BT /F1 8 Tf 72 805 Td (Figures pipeline guide) Tj ET"] * 3
+    pages[0] += " BT /F1 24 Tf 72 760 Td (Figures pipeline guide) Tj ET"
+    lines = page_lines(write_pdf(tmp_path / "guide.pdf", pages, fonts=("Times-Roman",)))
+    assert [len(lines[n]) for n in (1, 2, 3)] == [1, 1, 1] and lines[1][0].bottom - lines[1][0].top < 12
