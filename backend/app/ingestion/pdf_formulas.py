@@ -11,10 +11,14 @@ a block it called code that has no sign of code, like the sum on page 313):
    numbers of "6 5 2 3 + 8 ∗" into 6523. Its characters, read from the PDF inside Docling's box, tell which is which.
 2. the formula is cut out of the page (300 dpi) and the picture is read. Every answer is kept under the picture's
    hash (data/ingestion/_cache/formulas), so the same formula is never paid for twice.
-3. the answer must have the text layer's letters and digits, each as many times: a reader can invent ("5 - AS = 1"
-   for "S - AS = 1", CodeFormulaV2 in Experiment 1b), the PDF's characters cannot. The one difference allowed is the
-   equation's number at the end ("(7.6)"), which Mathpix leaves out: it is written back after the answer (52 of the
-   book's 181 answers). An answer that fails keeps the block's text as mark_scripts() left it.
+3. the answer must have the PDF's letters and digits, each as many times: a reader can invent ("5 - AS = 1" for
+   "S - AS = 1", CodeFormulaV2 in Experiment 1b), the PDF's characters cannot. They are read twice: by pdfium,
+   inside Docling's box, and by Docling, whose reading can be wrong (PF1.pdf pages 96 and 205: a Greek letter from a
+   symbol font comes out as the Latin letter at its place, "2pr" for 2πr, which pdfium reads right); the answer
+   must match one of them. The one difference allowed is the equation's number at the end ("(7.6)"), which Mathpix
+   leaves out: it is written back after the answer (52 of DataStructures.pdf's 181 answers). A character the PDF
+   does not name (a math font's Ω, read by pdfium as UNNAMED) stands for any one letter. An answer that fails
+   keeps the block's text as mark_scripts() left it; the log names any command the converter did not know.
 4. the block's text becomes the formula in plain notation (latex_to_plain: "∑_(i=0)^N 2^i = 2^(N+1) - 1"); the LaTeX
    is kept in extra["latex"] and extra["formula_from"] names the reader.
 
@@ -119,10 +123,13 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
                     counts["api calls"] += 1
                     api_seconds += time.monotonic() - asked
             counts["from cache"] += cached
-            text = _settled(latex_to_plain(latex), block.text)
+            unknown: set[str] = set()
+            plain = latex_to_plain(latex, unknown)
+            text = _settled(plain, ["".join(g.text for g in inside), block.text])
             if text is None:
-                logger.info("formula on page %d: the answer's characters differ from the PDF's, kept: %r -> %r",
-                            page_no, block.text, latex_to_plain(latex))
+                logger.info("formula on page %d: the answer's characters differ from the PDF's, kept: %r -> %r%s",
+                            page_no, block.text, plain,
+                            f" (LaTeX the converter does not know: {', '.join(sorted(unknown))})" if unknown else "")
                 counts["not read"] += 1
                 continue
             counts["read"] += 1
@@ -219,16 +226,24 @@ def _read(reader: Reader, png: bytes) -> tuple[str, bool]:
     return latex, False
 
 
-def _settled(answer: str, text_layer: str) -> str | None:
-    """The answer to write, or None when it is not the text layer's formula. It must have the text layer's letters
-    and digits, each as many times (spaces, signs and order aside); if all it lacks is the equation's number at the
-    end ("(7.6)"), the number is written after it."""
-    if _letters(answer) == _letters(text_layer):
-        return answer
-    number = _NUMBER.search(text_layer)
-    if number and _letters(answer) + _letters(number.group(1)) == _letters(text_layer):
-        return f"{answer} ({number.group(1)})"
-    return None
+def _settled(answer: str, readings: Sequence[str]) -> str | None:
+    """The answer to write, or None when it is not the PDF's formula. It must have the letters and digits of one of
+    the readings of the PDF's characters, each as many times (spaces, signs and order aside); if all it lacks is the
+    equation's number at the end ("(7.6)"), the number is written after it: a reading that has the number saw it
+    printed in the box."""
+    letters = _letters(answer)
+    for reading in readings:
+        number = _NUMBER.search(reading)
+        if number and _same(letters + _letters(number.group(1)), reading):
+            return f"{answer} ({number.group(1)})"
+    return answer if any(_same(letters, reading) for reading in readings) else None
+
+
+def _same(letters: Counter, reading: str) -> bool:
+    """Every letter and digit of the reading in the answer, as many times; a character the PDF does not name
+    (UNNAMED, a math font's Ω or ∑) stands for at most one more letter of the answer."""
+    named = _letters(reading)
+    return not named - letters and sum((letters - named).values()) <= reading.count(UNNAMED)
 
 
 def _letters(text: str) -> Counter:

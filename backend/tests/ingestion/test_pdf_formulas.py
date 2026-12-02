@@ -11,7 +11,8 @@ from PIL import Image
 from app.ingestion import messages
 from app.ingestion.contract import Block, Location
 from app.ingestion.mathpix import FormulaReadError, NotAFormula, ReaderUnavailable
-from app.ingestion.pdf_formulas import read_formulas
+from app.ingestion.pdf_formulas import _settled, read_formulas
+from app.ingestion.pdf_math import UNNAMED
 from conftest import write_pdf
 
 FRACTION = ("BT /F1 12 Tf {x} {y} Td (S =) Tj ET BT /F1 12 Tf {x1} {y1} Td (1) Tj ET "
@@ -78,6 +79,25 @@ def test_an_answer_whose_letters_differ_from_the_pdf_s_is_not_used(tmp_path, dat
     blocks, doc = _blocks(["S = 1 1 - A"])
     out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"5=\frac{1}{1-A}"))
     assert out == blocks and notes == [messages.formulas_not_read(1, 1)]
+
+
+def test_the_pdf_s_own_characters_overrule_a_wrong_reading_by_docling(tmp_path, data_dir):
+    """PF1.pdf page 96: Docling read 2πr as "2pr" (the symbol font's π sits where p is); pdfium reads π."""
+    blocks, doc = _blocks(["5 = 1 1 - A"])
+    out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"S=\frac{1}{1-A}"))
+    assert out[0].text == "S = 1/(1 - A)" and notes == []
+
+
+def test_docling_s_reading_is_a_second_chance(tmp_path, data_dir):
+    blocks, doc = _blocks(["S = 1 1 - B"])
+    out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"S=\frac{1}{1-B}"))
+    assert out[0].text == "S = 1/(1 - B)" and notes == []
+
+
+def test_a_character_the_pdf_does_not_name_stands_for_one_letter():
+    assert _settled("Ω = 1", [f"{UNNAMED} = 1"]) == "Ω = 1"
+    assert _settled("ΩΣ = 1", [f"{UNNAMED} = 1"]) is None          # one unnamed character, two letters
+    assert _settled("Ω = 2", [f"{UNNAMED} = 1"]) is None           # the named ones must all be there
 
 
 def test_the_equation_number_mathpix_leaves_out_is_written_back(tmp_path, data_dir):
