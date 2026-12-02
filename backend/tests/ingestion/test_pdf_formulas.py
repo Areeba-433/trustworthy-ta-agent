@@ -167,3 +167,38 @@ def test_a_page_that_does_not_start_at_0_0_is_cut_where_docling_says(tmp_path, d
     picture = Image.open(io.BytesIO(reader.pictures[0])).convert("L")
     assert out[0].text == "S = 1/(1 - A)"
     assert picture.getextrema()[0] < 100          # dark pixels: the characters are in the cut, not blank page
+
+
+def _pieces(texts_and_boxes) -> tuple[list[Block], DoclingDocument]:
+    """Formula blocks with the boxes given (left, bottom, right, top from the page's bottom-left corner)."""
+    doc = DoclingDocument(name="book")
+    doc.add_page(page_no=1, size=Size(width=595, height=842))
+    blocks = []
+    for n, (text, (l, b, r, t)) in enumerate(texts_and_boxes):
+        box = BoundingBox(l=l, b=b, r=r, t=t, coord_origin=CoordOrigin.BOTTOMLEFT)
+        item = doc.add_text(DocItemLabel.FORMULA, text="", orig=text, prov=ProvenanceItem(page_no=1, charspan=(0, 0),
+                                                                                       bbox=box))
+        blocks.append(Block(seq=n, kind="formula", text=text, heading_path=["Book"], loc=Location(page=1),
+                            extra={"ref": item.self_ref}))
+    return blocks, doc
+
+
+# DataStructures.pdf page 327: Docling cut one formula in two, the second box reaching up into the first
+_TOP, _BOTTOM = (70, 700, 150, 722), (70, 685, 150, 705)       # both hold "S ="; "1 - A" is the bottom's only
+
+
+def test_a_formula_docling_cut_into_pieces_is_read_once_as_one(tmp_path, data_dir):
+    blocks, doc = _pieces([("S = 1", _TOP), ("1 - A", _BOTTOM)])
+    blocks.append(Block(seq=2, kind="paragraph", text="So the sum is known.", heading_path=["Book"],
+                        loc=Location(page=1)))
+    reader = FakeReader(r"S=\frac{1}{1-A}")
+    out, notes = read_formulas(blocks, doc, _page(tmp_path, FRACTION), reader)
+    assert [(b.seq, b.text) for b in out] == [(0, "S = 1/(1 - A)"), (1, "So the sum is known.")]
+    assert out[0].extra["merged_from"] == [blocks[0].extra["ref"], blocks[1].extra["ref"]]
+    assert len(reader.pictures) == 1 and notes == []
+
+
+def test_pieces_whose_answer_read_as_one_does_not_match_keep_their_texts(tmp_path, data_dir):
+    blocks, doc = _pieces([("S = 1", _TOP), ("1 - A", _BOTTOM)])
+    out, _ = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"5=\frac{1}{1-A}"))
+    assert out == blocks                     # each piece alone has no stacked parts: it is not sent
