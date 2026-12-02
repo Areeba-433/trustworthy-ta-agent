@@ -6,10 +6,13 @@ a slash, a part that is more than one word or number in brackets, symbols as the
 
     \\sum_{i=0}^{N} A^{i}=\\frac{A^{N+1}-1}{A-1}   ->   ∑_(i=0)^N A^i = (A^(N+1) - 1)/(A - 1)
 
-The LaTeX itself is kept beside the text (extra["latex"]), so nothing is lost by writing it this way. A command
-the tables below do not know keeps its name ("\\longdiv" -> "longdiv"): nothing is dropped without a trace.
+The LaTeX itself is kept beside the text (extra["latex"]), so nothing is lost by writing it this way. The tables
+cover every command Mathpix lists as one it can write (docs.mathpix.com/reference/math-commands, its own macros
+included); a command they do not know keeps its name ("\\foo" -> "foo"), so nothing is dropped without a trace, and
+is reported to the caller, so the formula step's log can name it.
 """
 import re
+import unicodedata
 from dataclasses import dataclass
 
 _GREEK = {"alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ",
@@ -22,21 +25,54 @@ _RELATIONS = {"leq": "≤", "le": "≤", "leqslant": "≤", "geq": "≥", "ge": 
               "approx": "≈", "equiv": "≡", "sim": "~", "simeq": "≃", "cong": "≅", "propto": "∝", "ll": "≪", "gg": "≫",
               "in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇",
               "to": "→", "rightarrow": "→", "leftarrow": "←", "gets": "←", "Rightarrow": "⇒", "Leftarrow": "⇐",
-              "leftrightarrow": "↔", "Leftrightarrow": "⇔", "iff": "⇔", "implies": "⇒", "mapsto": "↦", "mid": "|"}
+              "leftrightarrow": "↔", "Leftrightarrow": "⇔", "iff": "⇔", "implies": "⇒", "mapsto": "↦", "mid": "|",
+              "longrightarrow": "⟶", "longleftarrow": "⟵", "longleftrightarrow": "⟷", "Longrightarrow": "⟹",
+              "Longleftarrow": "⟸", "Longleftrightarrow": "⟺", "longmapsto": "⟼", "uparrow": "↑", "downarrow": "↓",
+              "nearrow": "↗", "nwarrow": "↖", "searrow": "↘", "swarrow": "↙", "hookleftarrow": "↩",
+              "hookrightarrow": "↪", "leftleftarrows": "⇇", "rightrightarrows": "⇉", "leftrightarrows": "⇆",
+              "rightleftarrows": "⇄", "leftrightharpoons": "⇋", "rightleftharpoons": "⇌", "longrightleftharpoons": "⇌",
+              "leadsto": "⇝", "rightsquigarrow": "⇝", "circlearrowleft": "↺", "circlearrowright": "↻",
+              "curvearrowleft": "↶", "curvearrowright": "↷", "multimap": "⊸", "asymp": "≍", "doteq": "≐",
+              "fallingdotseq": "≒", "risingdotseq": "≓", "triangleq": "≜", "geqq": "≧", "leqq": "≦", "ggg": "⋙",
+              "lll": "⋘", "gtrless": "≷", "lessgtr": "≶", "gtrsim": "≳", "lesssim": "≲", "lessdot": "⋖", "prec": "≺",
+              "preceq": "⪯", "preccurlyeq": "≼", "precsim": "≾", "succ": "≻", "succeq": "⪰", "succcurlyeq": "≽",
+              "succsim": "≿", "nprec": "⊀", "npreceq": "⋠", "nsucc": "⊁", "nsucceq": "⋡", "nsim": "≁", "nmid": "∤",
+              "nsubseteq": "⊈", "nsupseteq": "⊉", "subsetneq": "⊊", "supsetneq": "⊋", "supseteqq": "⫆",
+              "supsetneqq": "⫌", "varsubsetneqq": "⫋", "sqsubset": "⊏", "sqsubseteq": "⊑", "sqsupset": "⊐",
+              "sqsupseteq": "⊒", "parallel": "∥", "models": "⊨", "vdash": "⊢", "dashv": "⊣", "Vdash": "⊩",
+              "vDash": "⊨", "nvdash": "⊬", "nVdash": "⊮", "bowtie": "⋈", "pitchfork": "⋔", "frown": "⌢",
+              "smile": "⌣"}
 _BINARY = {"times": "×", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓", "ast": "∗", "star": "⋆", "circ": "∘",
            "cup": "∪", "cap": "∩", "setminus": "∖", "oplus": "⊕", "otimes": "⊗", "wedge": "∧", "land": "∧",
-           "vee": "∨", "lor": "∨", "bmod": "mod"}
+           "vee": "∨", "lor": "∨", "bmod": "mod", "bigcirc": "◯", "bullet": "•", "diamond": "⋄", "odot": "⊙",
+           "ominus": "⊖", "oslash": "⊘", "circledast": "⊛", "sqcap": "⊓", "sqcup": "⊔", "uplus": "⊎", "ltimes": "⋉",
+           "rtimes": "⋊", "curlyvee": "⋎", "curlywedge": "⋏", "triangleleft": "◁", "triangleright": "▷",
+           "unlhd": "⊴", "unrhd": "⊵"}
 _BIG = {"sum": "∑", "prod": "∏", "coprod": "∐", "int": "∫", "iint": "∬", "oint": "∮", "bigcup": "⋃", "bigcap": "⋂",
-        "bigoplus": "⨁", "bigvee": "⋁", "bigwedge": "⋀"}
+        "bigoplus": "⨁", "bigvee": "⋁", "bigwedge": "⋀", "iiint": "∭", "oiint": "∯", "oiiint": "∰", "bigodot": "⨀",
+        "bigotimes": "⨂", "biguplus": "⨄"}
 _FUNCTIONS = {"log", "lg", "ln", "exp", "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
               "sinh", "cosh", "tanh", "max", "min", "lim", "sup", "inf", "limsup", "liminf", "arg", "det", "dim",
               "gcd", "deg", "ker", "hom", "Pr", "mod"}
+_LIMITS = {"varliminf": "liminf", "varlimsup": "limsup"}
 _SYMBOLS = {"infty": "∞", "partial": "∂", "nabla": "∇", "forall": "∀", "exists": "∃", "neg": "¬", "lnot": "¬",
             "emptyset": "∅", "varnothing": "∅", "prime": "′", "ell": "ℓ", "hbar": "ℏ", "aleph": "ℵ", "dagger": "†",
             "cdots": "…", "ldots": "…", "dots": "…", "dotsc": "…", "dotsb": "…", "vdots": "⋮", "ddots": "⋱",
             "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉", "langle": "⟨", "rangle": "⟩", "vert": "|",
             "lvert": "|", "rvert": "|", "Vert": "‖", "lVert": "‖", "rVert": "‖", "backslash": "\\", "angle": "∠",
-            "triangle": "△", "square": "□", "top": "⊤", "bot": "⊥", "perp": "⊥", "checkmark": "✓"}
+            "triangle": "△", "square": "□", "top": "⊤", "bot": "⊥", "perp": "⊥", "checkmark": "✓", "Re": "ℜ",
+            "Im": "ℑ", "S": "§", "beth": "ℶ", "complement": "∁", "imath": "ı", "jmath": "ȷ", "mho": "℧",
+            "nexists": "∄", "wp": "℘", "because": "∵", "therefore": "∴", "llbracket": "⟦", "rrbracket": "⟧",
+            "llcorner": "⌞", "lrcorner": "⌟", "Perp": "⫫", "varangle": "∢", "Varangle": "∢", "AA": "Å"}
+# accents: a combining mark after each character, so a line over several (a repeating decimal) stays one line
+_ACCENTS = {"overline": "\u0305", "bar": "\u0304", "hat": "\u0302", "widehat": "\u0302", "tilde": "\u0303",
+            "widetilde": "\u0303", "vec": "\u20d7", "overrightarrow": "\u20d7", "overleftarrow": "\u20d6",
+            "overleftrightarrow": "\u20e1", "dot": "\u0307", "ddot": "\u0308", "dddot": "\u20db", "breve": "\u0306",
+            "check": "\u030c", "acute": "\u0301", "grave": "\u0300", "mathring": "\u030a", "underline": "\u0332"}
+_RULES = {"hline", "hdashline", "toprule", "midrule", "bottomrule", "cline"}      # a table's lines: \cline{1-2}
+_CONTENT = {"boxed", "fbox", "smash"}               # the frame or the trick goes, what is inside stays
+_HIDDEN = {"phantom", "hphantom", "vphantom"}       # room kept for what is inside, nothing printed
+_OVER = {"stackrel": "^", "overset": "^", "underset": "_"}
 _ESCAPED = {"{": "{", "}": "}", "%": "%", "&": "&", "_": "_", "#": "#", "$": "$", "|": "‖", ",": " ", ";": " ",
             ":": " ", " ": " ", "!": ""}
 _SPACES = {"quad", "qquad", "enspace", "thinspace", "medspace", "thickspace", "space", "nobreakspace"}
@@ -47,30 +83,37 @@ _TEXT = {"text", "textrm", "textit", "textbf", "textsf", "texttt", "mbox", "hbox
 _SIZES = {"left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl",
           "Biggr", "middle"}
 _IGNORED = {"limits", "nolimits", "nonumber", "notag", "label", "displaystyle", "textstyle", "scriptstyle"}
-_OPEN, _CLOSE = set("([{⌊⌈⟨"), set(")]}⌋⌉⟩")
+_OPEN, _CLOSE = set("([{⌊⌈⟨⟦"), set(")]}⌋⌉⟩⟧")
 _REL_CHARS, _BIN_CHARS, _PUNCT = set("=<>≤≥≠≈≡→⇒∈"), set("+-*±∓×÷·∗"), set(",;")    # "/": no spaces, as in 1/2
 _CELLS = {"array": ", ", "matrix": ", ", "pmatrix": ", ", "bmatrix": ", ", "vmatrix": ", ", "Bmatrix": ", ",
           "smallmatrix": ", "}       # other environments (aligned, cases, gathered, split): & only aligns, it goes
 _BRACKETS = {"pmatrix": "()", "bmatrix": "[]", "vmatrix": "||", "Bmatrix": "{}"}
 _TOKEN = re.compile(r"\\([A-Za-z]+)\*?|\\(.)|([{}^_&])|(\s+)|(.)", re.S)
+_RULE, _RULE_MAX = "―", 20  # a table's line between rows (a sum's line): as wide as the widest row, at most 20
+_MARKS = "\u0300-\u036f\u20d0-\u20ff"      # combining marks: an accent belongs to its character
 
 
 @dataclass
 class _Piece:
     kind: str          # atom, rel, bin, punct, open, close, big, func, text, space, row
     text: str
+    apart: bool = False     # a fraction or a stacked label: a space from a number or letter beside it ("0/16 0/8")
 
 
-def latex_to_plain(latex: str) -> str:
-    """The formula in plain notation; one line per row of a multi-line formula."""
+def latex_to_plain(latex: str, unknown: set[str] | None = None) -> str:
+    """The formula in plain notation; one line per row of a multi-line formula. The names of commands the tables do
+    not know are added to `unknown`, when given."""
     tokens = [m for m in _TOKEN.finditer(latex.strip())]
-    pieces = _Parser(tokens).expression(set())
+    parser = _Parser(tokens)
+    pieces = parser.expression(set())
+    if unknown is not None:
+        unknown |= parser.unknown
     return "\n".join(line.strip() for line in _loose(pieces).split("\n") if line.strip())
 
 
 def part(text: str) -> str:
     """A script or a fraction's part: in brackets unless it is one word or number (as pdf_math writes it)."""
-    return text if re.fullmatch(r"-?(?:[^\W_]|[.′])+|\S", text) or _wrapped(text) else f"({text})"
+    return text if re.fullmatch(rf"-?(?:[^\W_]|[.′{_MARKS}])+|\S[{_MARKS}]*", text) or _wrapped(text) else f"({text})"
 
 
 def _wrapped(text: str) -> bool:
@@ -86,7 +129,7 @@ def _wrapped(text: str) -> bool:
 
 class _Parser:
     def __init__(self, tokens: list[re.Match]):
-        self.tokens, self.at = tokens, 0
+        self.tokens, self.at, self.unknown = tokens, 0, set()
 
     def peek(self) -> re.Match | None:
         while self.at < len(self.tokens) and self.tokens[self.at].group(4):     # spaces mean nothing in math
@@ -182,7 +225,7 @@ class _Parser:
     def command(self, name: str) -> _Piece | None:
         if name in ("frac", "dfrac", "tfrac", "cfrac"):
             top, bottom = _loose(self.group()), _loose(self.group())
-            return _Piece("atom", f"{part(top)}/{part(bottom)}")
+            return _Piece("atom", f"{part(top)}/{part(bottom)}", apart=True)
         if name == "binom":
             top, bottom = _loose(self.group()), _loose(self.group())
             return _Piece("atom", f"C({top}, {bottom})")
@@ -205,12 +248,38 @@ class _Parser:
                 self.take()
                 return None
             return self.atom() if token is not None else None
-        if name in ("overline", "bar", "hat", "widehat", "tilde", "widetilde", "vec", "dot", "ddot", "underline"):
+        if name in _ACCENTS:
             inner = _loose(self.group())
-            mark = {"overline": "\u0305", "bar": "\u0304", "hat": "\u0302", "widehat": "\u0302", "tilde": "\u0303",
-                    "widetilde": "\u0303", "vec": "\u20d7", "dot": "\u0307", "ddot": "\u0308",
-                    "underline": "\u0332"}[name]
-            return _Piece("atom", inner + mark if len(inner) == 1 else f"{name}({inner})")
+            return _Piece("atom", "".join(c + _ACCENTS[name] if c.strip() else c for c in inner))
+        if name in _CONTENT:
+            return _Piece("atom", _loose(self.group()))
+        if name in _HIDDEN:
+            self.group()
+            return None
+        if name in ("overbrace", "underbrace"):    # the brace goes; its label follows as a script: (x+y)^(n times)
+            return _Piece("atom", part(_loose(self.group())))
+        if name in _OVER:      # a label over a sign is a script (\stackrel{def}{=} -> "=^def"); over a value it is
+            top, base = _tight(self.group()), self.group()     # read first (PF1.pdf p. 31: \stackrel{a}{5} -> "a 5")
+            if len(base) == 1 and base[0].kind in ("rel", "bin", "big", "func"):
+                return _Piece(base[0].kind, base[0].text + _OVER[name] + part(top))
+            below = _loose(base)
+            return _Piece("atom", f"{top} {below}" if name != "underset" else f"{below} {top}", apart=True)
+        if name == "not":                          # \not= -> ≠, \not\in -> ∉: the slash joins the sign after it
+            piece = self.atom()
+            return piece and _Piece(piece.kind, unicodedata.normalize("NFC", piece.text + "\u0338"))
+        if name == "longdiv":                      # Mathpix's long division, 8 \longdiv{7200}: as the page draws it
+            return _Piece("atom", ")" + _loose(self.group()))
+        if name in ("multicolumn", "multirow"):    # a table's cell over several columns or rows: the cell's content
+            self.raw_group(), self.raw_group()
+            return _Piece("atom", _loose(self.group()))
+        if name in _RULES:                         # a line with no row to go under: nothing to write
+            if name == "cline":
+                self.raw_group()
+            return None
+        if name == "newline":
+            return _Piece("row", "\n")
+        if name == "atop":                         # {a \atop b}: one over the other, read in order
+            return _Piece("space", " ")
         if name == "begin":
             return self.environment(self.raw_group())
         if name == "end":                          # an \end{...} without its \begin
@@ -236,8 +305,11 @@ class _Parser:
             return _Piece("big", _BIG[name])
         if name in _FUNCTIONS:
             return _Piece("func", name)
+        if name in _LIMITS:
+            return _Piece("func", _LIMITS[name])
         if name in _SYMBOLS:
             return _classify(_SYMBOLS[name])
+        self.unknown.add(name)
         return _Piece("func", name)                # unknown: its name, between spaces, so nothing vanishes
 
     def environment(self, name: str) -> _Piece:
@@ -245,8 +317,15 @@ class _Parser:
         if base == "array":
             self.raw_group()                       # the column list: {ll}
         cell = _CELLS.get(base, " ")
-        rows, cells = [], []
+        rows: list[str | None] = []            # None: a table's line under the row before it (\hline)
+        cells: list[str] = []
         while (token := self.peek()) is not None:
+            while not cells and token is not None and _name(token) in _RULES:
+                self.take()
+                if _name(token) == "cline":
+                    self.raw_group()
+                rows.append(None)
+                token = self.peek()
             pieces = self.expression({"&", "\\\\", "end"})
             cells.append(_loose(pieces))
             token = self.take()
@@ -257,13 +336,23 @@ class _Parser:
                 rows.append(cell.join(c for c in cells if c) if cell != " " else " ".join(cells))
                 cells = []
         rows.append(cell.join(c for c in cells if c) if cell != " " else " ".join(cells))
-        rows = [r for r in rows if r.strip()]
+        written = [r for r in rows if r is not None and r.strip()]
         if base in _BRACKETS:
             left, right = _BRACKETS[base]
-            return _Piece("atom", left + "; ".join(rows) + right)
+            return _Piece("atom", left + "; ".join(written) + right)
         if base == "cases":
-            return _Piece("atom", "{ " + "; ".join(rows) + " }")
-        return _Piece("atom", "\n".join(rows))
+            return _Piece("atom", "{ " + "; ".join(written) + " }")
+        lines: list[str | None] = []
+        for row in rows:                           # a line over the first row or under the last frames the table;
+            if row is not None and row.strip():    # between rows it is a sum's line, written once
+                lines.append(row)
+            elif row is None and lines and lines[-1] is not None:
+                lines.append(None)
+        if lines and lines[-1] is None:
+            lines.pop()
+        rule = _RULE * min(_RULE_MAX, max(len(r) for r in written)) if written else ""
+        out = [rule if r is None else r for r in lines]
+        return _Piece("atom", "\n".join(out))
 
 
 def _name(token: re.Match) -> str:
@@ -289,12 +378,18 @@ def _classify(text: str) -> _Piece:
 
 
 def _tight(pieces: list[_Piece]) -> str:
-    """A script: no spaces around signs ("i=0", "N+1"); words in \\text keep theirs."""
-    out = []
+    """A script: no spaces around signs ("i=0", "N+1"); words in \\text keep a space from a word beside them
+    ("i times")."""
+    out: list[str] = []
+    before: _Piece | None = None
     for p in pieces:
         if p.kind == "space":
             continue
-        out.append(p.text.strip() if p.kind == "text" else f" {p.text} " if p.kind in ("func", "big") else p.text)
+        text = p.text.strip() if p.kind == "text" else f" {p.text} " if p.kind in ("func", "big") else p.text
+        if "text" in (p.kind, before and before.kind) and out and out[-1][-1:].isalnum() and text[:1].isalnum():
+            text = " " + text
+        out.append(text)
+        before = p
     return re.sub(r"\s+", " ", "".join(out)).replace("( ", "(").replace(" )", ")").strip()
 
 
@@ -327,12 +422,15 @@ def _loose(pieces: list[_Piece]) -> str:
                 out[-1] = out[-1].rstrip()
             out.append(p.text)
         else:
+            if before is not None and before.kind == "atom" and p.kind == "atom" and (before.apart or p.apart) \
+                    and before.text[-1:].isalnum() and p.text[:1].isalnum():
+                out.append(" ")
             out.append(p.text)
         before = p
     text = "".join(out)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" ?([,;])", r"\1", text)
     text = re.sub(r"(?<=\d), (?=\d{3}(?!\d))", ",", text)     # 48,271 is one number, not a list
-    text = re.sub(r"([(\[⌊⌈⟨]) ", r"\1", text)
-    text = re.sub(r" ([)\]⌋⌉⟩])", r"\1", text)
+    text = re.sub(r"([(\[⌊⌈⟨⟦]) ", r"\1", text)
+    text = re.sub(r" ([)\]⌋⌉⟩⟧])", r"\1", text)
     return "\n".join(line.strip() for line in text.split("\n"))
