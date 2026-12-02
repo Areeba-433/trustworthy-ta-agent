@@ -4,11 +4,13 @@ front-matter running head Docling read as a heading ("xviii Preface"), add_misse
 picture for each image of the PDF that Docling left out entirely (a code screenshot it took for text),
 link_figure_labels() gives a picture the "FIGURE 2.3" label Docling read as a heading or left loose,
 join_caption_lines() gives a caption back its description line, and split_long_headings() cuts a heading Docling
-made of a whole region back to the heading. list_headings() makes list items of the bullet points Docling took for
+made of a whole region back to the heading. respace_headings() puts back the spaces Docling lost between a heading's
+words ("8.6 RandomNumbers"). list_headings() makes list items of the bullet points Docling took for
 headings, false_headings() gives listing captions, numbered questions and lines in the code font Docling took for
 headings their own kind ("Listing 3.4: variable.cpp", "#include <iomanip>"), set_heading_levels() puts each
-heading under the bigger ones by its size, and name_chapters() calls each chapter's heading after the PDF's bookmark
-("Chapter 9: Inheritance"). Then to_blocks() makes blocks,
+heading under the bigger ones by its size, name_chapters() calls each chapter's heading after the PDF's bookmark
+("Chapter 9: Inheritance"), and title_page_heading() makes a paragraph of the book's title when it would head
+every section ("Fundamentals of"). Then to_blocks() makes blocks,
 restore_code_lines() gives code listings their lines back and tells code from sentences by font,
 remove_page_lines() takes out the lines printed in the margin of most pages that Docling left in the text (PF1.pdf's
 footer "©2015 Richard L. Halterman"), mark_exponents() keeps the exponent of a power of ten ("10^308"),
@@ -40,14 +42,14 @@ from app.ingestion.pdf_figures import join_caption_lines, link_figure_labels, ma
 from app.ingestion.pdf_formulas import read_formulas
 from app.ingestion.pdf_furniture import (remove_chapter_tabs, remove_contents_and_index, remove_page_lines,
                                          remove_running_heads)
-from app.ingestion.pdf_headings import split_long_headings
+from app.ingestion.pdf_headings import respace_headings, split_long_headings
 from app.ingestion.pdf_images import add_missed_pictures
 from app.ingestion.pdf_labels import drop_blank_page_notes, theorem_labels
 from app.ingestion.pdf_math import mark_scripts, restore_symbols
 from app.ingestion.pdf_order import order_by_position
 from app.ingestion.pdf_slides import as_slides, is_slides, keep_line_breaks
 from app.ingestion.pdf_structure import (false_headings, join_page_listings, list_headings, name_chapters,
-                                        set_heading_levels)
+                                        set_heading_levels, title_page_heading)
 from app.ingestion.registry import register
 from app.ingestion.storage import Timer
 
@@ -74,6 +76,8 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         join_caption_lines(conversion.document)
     with timer("headings"):
         split_long_headings(conversion.document, path)
+    with timer("heading_spaces"):
+        respace_headings(conversion.document, path)
     with timer("list_headings"):
         list_headings(conversion.document)
     with timer("false_headings"):
@@ -82,6 +86,8 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         set_heading_levels(conversion.document, path)
     with timer("chapters"):
         name_chapters(conversion.document, path)
+    with timer("title_heading"):
+        title_page_heading(conversion.document)
     with timer("blocks"):
         blocks = to_blocks(conversion.document, "pdf", title)
     with timer("code_lines"):

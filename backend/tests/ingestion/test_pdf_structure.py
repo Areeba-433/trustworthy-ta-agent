@@ -8,6 +8,7 @@ from app.ingestion.dispatcher import ingest_file
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.loaders import pdf
 from app.ingestion.pdf_structure import (false_headings, join_page_listings, list_headings, name_chapters,
+                                        title_page_heading,
                                         set_heading_levels)
 from conftest import write_pdf
 
@@ -223,6 +224,34 @@ def test_a_book_whose_headings_are_in_a_fixed_width_font_keeps_them(tmp_path):
     assert false_headings(doc, _taken_pdf(tmp_path, heading_font="/F3")) == 2
     assert [b.text for b in to_blocks(doc, "pdf", "Book") if b.kind == "heading"] == [
         "3.3 Identifiers", "#include <iomanip>", "deleteMin"]
+
+
+# ======================================================================== the title page's heading
+
+def _book_with_headings(headings: list[tuple[str, int, int]]) -> DoclingDocument:
+    """(text, level, page) for each heading, a sentence under each."""
+    doc = DoclingDocument(name="book")
+    for page in range(1, 13):
+        doc.add_page(page_no=page, size=Size(width=595, height=842))
+    for n, (text, level, page) in enumerate(headings):
+        doc.add_heading(text, level=level, prov=_prov(20, 700, text, page))
+        doc.add_text(DocItemLabel.TEXT, f"Sentence {n}.", prov=_prov(10, 600, "x", page))
+    return doc
+
+
+def test_the_title_page_s_heading_heads_no_section():
+    """PF1.pdf: "Fundamentals of", printed biggest on the title page, was the one level-1 heading."""
+    doc = _book_with_headings([("Fundamentals of", 1, 1), ("Preface", 2, 11), ("The Context", 2, 12)])
+    assert title_page_heading(doc) == 1
+    blocks = to_blocks(doc, "pdf", "PF1")
+    assert [(b.kind, b.text) for b in blocks[:2]] == [("paragraph", "Fundamentals of"), ("paragraph", "Sentence 0.")]
+    assert {tuple(b.heading_path) for b in blocks} == {("PF1",), ("PF1", "Preface"), ("PF1", "The Context")}
+
+
+def test_a_first_heading_that_shares_its_level_or_its_page_stays():
+    chapters = _book_with_headings([("Trees", 1, 1), ("Sorting", 1, 5)])                  # DataStructures' chapters
+    lecture = _book_with_headings([("Lecture 5: Trees", 1, 1), ("Introduction", 2, 1)])   # a title above a section
+    assert title_page_heading(chapters) == 0 and title_page_heading(lecture) == 0
 
 
 # ======================================================================== listings cut by a page break

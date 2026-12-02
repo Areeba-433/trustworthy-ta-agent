@@ -1,9 +1,10 @@
-"""split_long_headings(): a heading Docling made of a whole region is cut back to the heading itself."""
+"""split_long_headings(): a heading Docling made of a whole region is cut back to the heading itself;
+respace_headings(): a heading gets back the spaces Docling lost between its words."""
 from docling_core.types.doc import BoundingBox, CoordOrigin, DoclingDocument, ProvenanceItem, Size
 
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.pdf_code import restore_code_lines
-from app.ingestion.pdf_headings import split_long_headings
+from app.ingestion.pdf_headings import respace_headings, split_long_headings
 from conftest import write_pdf
 
 # (font, baseline, text): F1 Courier (code), F2 Times-Roman (sentences), F3 Helvetica-Bold (headings)
@@ -69,3 +70,30 @@ def test_a_long_heading_whose_words_are_not_the_pdf_s_stays_as_it_is(tmp_path):
     path, doc = _page_pdf(tmp_path), _doc()
     doc.texts[0].text = doc.texts[0].text.replace("temporary", "temporal")
     assert split_long_headings(doc, path) == 0
+
+
+# ======================================================================== spaces Docling lost in a heading
+
+def _spaced_heading(tmp_path, printed: str, docling: str) -> str:
+    """The heading's text after respace_headings(): the PDF prints `printed`, Docling read `docling`."""
+    path = write_pdf(tmp_path / "spaces.pdf", [f"BT /F1 14 Tf 72 700 Td ({printed}) Tj ET"], fonts=("Helvetica-Bold",))
+    doc = DoclingDocument(name="book")
+    doc.add_page(page_no=1, size=Size(width=595, height=842))
+    box = BoundingBox(l=70, r=500, t=716, b=696, coord_origin=CoordOrigin.BOTTOMLEFT)
+    heading = doc.add_heading(docling, level=2, prov=ProvenanceItem(page_no=1, bbox=box, charspan=(0, 0)))
+    respace_headings(doc, path)
+    return heading.text
+
+
+def test_a_heading_gets_back_the_spaces_docling_lost(tmp_path):
+    """PF1.pdf page 211: "8.6 RandomNumbers"."""
+    assert _spaced_heading(tmp_path, "8.6 Random Numbers", "8.6 RandomNumbers") == "8.6 Random Numbers"
+
+
+def test_no_space_goes_beside_a_sign(tmp_path):
+    """DataStructures.pdf page 388: pdfium spaces out the raised star of "log*N"; log * N would be a product."""
+    assert _spaced_heading(tmp_path, "An O(M log * N) Bound", "An O(M log*N) Bound") == "An O(M log*N) Bound"
+
+
+def test_a_heading_whose_letters_are_not_the_pdf_s_keeps_its_text(tmp_path):
+    assert _spaced_heading(tmp_path, "8.6 Random Numbers", "8.6 RandomNumbersAgain") == "8.6 RandomNumbersAgain"
