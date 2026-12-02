@@ -489,26 +489,50 @@ def _rebuild(item: DocItem, docling_text: str, pdf: pdfium.PdfDocument, pages: d
 
 def _font_kinds(pdf: pdfium.PdfDocument) -> dict[str, bool]:
     """{font name: True if it is fixed-width} for the fonts with enough letters on pages spread over the file.
-    In a fixed-width font every letter of a line is equally wide; in an ordinary one "i" and "m" are not."""
-    same, letters = Counter(), Counter()
+    In a fixed-width font every letter of a line is equally wide; in an ordinary one "i" and "m" are not. Either of
+    two measures shows it: the letters' boxes, or the steps from one letter's start to the next one's. A slanted
+    code font has boxes of uneven width but even steps: PF1.pdf prints its comments in NimbusMonL-BoldObli, whose
+    boxes vary (about two thirds the usual width) while every step is 5.98 points, and its 941 comment lines were
+    taken for sentences and cut out of 360 listings."""
+    same, letters, even, steps = Counter(), Counter(), Counter(), Counter()
+    x, y = ctypes.c_double(), ctypes.c_double()
     count = len(pdf)
     for index in sorted({n * count // _FONT_PAGES for n in range(min(count, _FONT_PAGES))}):
         page = pdf[index]
         textpage = page.get_textpage()
         try:
             runs: dict[tuple[str, int], list[float]] = defaultdict(list)     # (font, line) -> letter widths
+            gaps: dict[tuple[str, int], list[float]] = defaultdict(list)     # (font, baseline) -> steps
+            before = None                        # (font, baseline) and start of the letter just before, if a letter
             for i in range(textpage.count_chars()):
-                if textpage.get_text_range(i, 1).isalpha():
-                    left, bottom, right, top = textpage.get_charbox(i, loose=True)
-                    runs[(_font_name(textpage, i), round((bottom + top) / 2))].append(right - left)
+                if not textpage.get_text_range(i, 1).isalpha():
+                    before = None
+                    continue
+                font = _font_name(textpage, i)
+                left, bottom, right, top = textpage.get_charbox(i, loose=True)
+                runs[(font, round((bottom + top) / 2))].append(right - left)
+                pdfium_c.FPDFText_GetCharOrigin(textpage.raw, i, ctypes.byref(x), ctypes.byref(y))
+                key = (font, round(y.value))
+                if before is not None and before[0] == key:
+                    gaps[key].append(x.value - before[1])
+                before = (key, x.value)
         finally:
             textpage.close()
             page.close()
         for (font, _), widths in runs.items():
-            usual = Counter(round(w, 1) for w in widths).most_common(1)[0][0]
-            same[font] += sum(abs(w - usual) <= _SAME_WIDTH for w in widths)
+            same[font] += _alike(widths)
             letters[font] += len(widths)
-    return {font: same[font] >= 0.9 * n for font, n in letters.items() if n >= _FONT_LETTERS}
+        for (font, _), between in gaps.items():
+            even[font] += _alike(between)
+            steps[font] += len(between)
+    return {font: same[font] >= 0.9 * n or (steps[font] >= _FONT_LETTERS and even[font] >= 0.9 * steps[font])
+            for font, n in letters.items() if n >= _FONT_LETTERS}
+
+
+def _alike(values: Sequence[float]) -> int:
+    """How many of the values are as wide as the most common one."""
+    usual = Counter(round(v, 1) for v in values).most_common(1)[0][0]
+    return sum(abs(v - usual) <= _SAME_WIDTH for v in values)
 
 
 def _font_name(textpage: pdfium.PdfTextPage, index: int) -> str:
