@@ -146,6 +146,21 @@ def test_sentences_between_two_pieces_of_code_leave_the_listing(listing_pdf):
         ("paragraph", "is safer than"), ("code", "enum Mode{ ON, OFF };")]
 
 
+def test_comments_in_a_slanted_code_font_stay_in_their_listing(listing_pdf):
+    """PF1.pdf prints its comments in the slanted form of its code font. The letters' boxes differ in width, so the
+    font was taken for an ordinary one, and 941 comment lines came out as paragraphs between pieces of 360 listings.
+    Every letter still starts one column after the last: the font is fixed-width and the listing stays whole."""
+    lines = (LISTING[:6] + [("comment", "// walk the list and print every value")] + LISTING[6:9]
+             + [("comment", "// stop at the end of the list")] + LISTING[9:]
+             + [("comment", "// print a newline after the last value")])
+    path, box = listing_pdf(lines)
+    doc = book(squashed([line if isinstance(line, str) else line[1] for line in lines]), box)
+    blocks = restore_code_lines(to_blocks(doc, "pdf", "Book"), doc, path)
+    assert [b.kind for b in blocks] == ["code"]
+    assert "    // walk the list and print every value" not in blocks[0].text     # the comment keeps its column
+    assert "// walk the list and print every value\n    while (p) {" in blocks[0].text
+
+
 def test_a_listing_s_line_numbers_in_the_text_font_keep_it_one_code_block(listing_pdf):
     """DataStructures.pdf pages 36 and 38: the listing's line numbers are printed in the text font, the code in a
     fixed-width one. An empty line of code shows only its number, and a short line ("16 }") has more digits than
