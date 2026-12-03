@@ -1,5 +1,5 @@
 """remove_chapter_tabs(): the chapter tab on a page's edge ("9 INHERITANCE") never becomes course content; nor do
-the contents and index pages, a front-matter running head, or a footer printed on most pages."""
+the contents and index pages, a chapter's outline, a front-matter running head, or a footer printed on most pages."""
 from collections import Counter
 
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, ProvenanceItem,
@@ -9,8 +9,8 @@ from app.ingestion.converter import Conversion
 from app.ingestion.dispatcher import ingest_file
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.loaders import pdf
-from app.ingestion.pdf_furniture import (chapter_tabs, page_lines, remove_chapter_tabs, remove_page_lines,
-                                         remove_running_heads, tab_characters)
+from app.ingestion.pdf_furniture import (chapter_tabs, page_lines, remove_chapter_outlines, remove_chapter_tabs,
+                                         remove_page_lines, remove_running_heads, tab_characters)
 from conftest import write_pdf
 
 
@@ -250,7 +250,7 @@ def test_the_pdf_loader_leaves_the_tab_out(chapter_tab_pdf, monkeypatch, data_di
     monkeypatch.setattr(pdf, "convert", docling_with_the_tab)
     doc = ingest_file(chapter_tab_pdf, "r1", "c1")
     assert [b.text for b in doc.blocks] == ["Inheritance lets a class reuse another class."]
-    assert {"chapter_tabs", "page_lines"} <= set(doc.quality.seconds_taken)
+    assert {"chapter_tabs", "outlines", "page_lines"} <= set(doc.quality.seconds_taken)
 
 
 # ======================================================================== contents and index pages
@@ -333,6 +333,88 @@ def test_a_book_without_a_document_index_is_left_as_it_is():
     doc = DoclingDocument(name="b")
     doc.add_text(DocItemLabel.TEXT, "A loop repeats its body.", prov=_prov(1))
     assert remove_contents_and_index(doc) == 0
+
+
+
+# ======================================================================== a chapter's outline
+
+_SECTIONS = ("Why Do We Need OOP?", "C++ and C", "Laying the Groundwork")
+
+
+def _chapter(entries: list[str], sections: tuple[str, ...] = _SECTIONS, headed: int = 0) -> DoclingDocument:
+    """A chapter's first page as name_chapters() leaves the OOP book's: the chapter's heading, "IN THIS CHAPTER",
+    the outline (its first `headed` entries read as headings), the printed label made the chapter's heading again.
+    Page 2: the chapter's text and its sections. Page 3: the next chapter."""
+    from docling_core.types.doc import Size
+    doc = DoclingDocument(name="book")
+    for page in range(1, 4):
+        doc.add_page(page_no=page, size=Size(width=595, height=842))
+    doc.add_heading("Chapter 1: The Big Picture", level=1, prov=_prov(1))
+    doc.add_heading("IN THIS CHAPTER", level=2, prov=_prov(1))
+    for entry in entries[:headed]:
+        doc.add_heading(entry, level=2, prov=_prov(1))
+    group = doc.add_list_group()
+    for entry in entries[headed:]:
+        doc.add_list_item(entry, parent=group, prov=_prov(1))
+    doc.add_heading("Chapter 1: The Big Picture", level=1, prov=_prov(1))
+    doc.add_text(DocItemLabel.TEXT, "This book teaches you how to program in C++.", prov=_prov(2))
+    for section in sections:
+        doc.add_heading(section, level=2, prov=_prov(2))
+        doc.add_text(DocItemLabel.TEXT, f"About {section}", prov=_prov(2))
+    doc.add_heading("Chapter 2: C++ Programming Basics", level=1, prov=_prov(3))
+    doc.add_heading("C++ and C", level=2, prov=_prov(3))
+    return doc
+
+
+def _paths(doc: DoclingDocument) -> list[tuple[str, list[str]]]:
+    return [(b.text, b.heading_path[1:]) for b in to_blocks(doc, "pdf", "OOP book")]
+
+
+def test_a_chapter_s_outline_goes_with_its_heading_and_the_chapter_s_heading_printed_again():
+    """The OOP book: 22 chapters open with "IN THIS CHAPTER" and entries ending in printed page numbers (its page
+    162 is PDF page 187); each outline was a chunk of its own, and each chapter's heading came twice."""
+    doc = _chapter(["Why Do We Need OOP? 10", "C++ and C 22", "Laying the Groundwork 23"])
+    assert remove_chapter_outlines(doc) == 5
+    assert _paths(doc)[:3] == [("Chapter 1: The Big Picture", ["Chapter 1: The Big Picture"]),
+                               ("This book teaches you how to program in C++.", ["Chapter 1: The Big Picture"]),
+                               ("Why Do We Need OOP?", ["Chapter 1: The Big Picture", "Why Do We Need OOP?"])]
+    assert ("Chapter 2: C++ Programming Basics", ["Chapter 2: C++ Programming Basics"]) in _paths(doc)
+
+
+def test_an_outline_of_two_entries_goes_when_docling_read_one_as_a_heading():
+    """The OOP book's chapter 4: "Structures 132" a heading, "Enumerations 148" a list item."""
+    doc = _chapter(["Structures 132", "Enumerations 148"], sections=("Structures", "Enumerations"), headed=1)
+    assert remove_chapter_outlines(doc) == 4
+    assert _paths(doc)[:2] == [("Chapter 1: The Big Picture", ["Chapter 1: The Big Picture"]),
+                               ("This book teaches you how to program in C++.", ["Chapter 1: The Big Picture"])]
+
+
+def test_a_list_ending_in_numbers_that_names_none_of_the_chapter_s_sections_stays():
+    doc = _chapter(["Press key 1", "Press key 2", "Press key 3"])
+    assert remove_chapter_outlines(doc) == 0
+    assert ("- Press key 2", ["Chapter 1: The Big Picture", "IN THIS CHAPTER"]) in _paths(doc)
+
+
+def test_entries_whose_numbers_go_down_or_that_stand_alone_are_no_outline():
+    assert remove_chapter_outlines(_chapter(["C++ and C 22", "Why Do We Need OOP? 10"])) == 0
+    assert remove_chapter_outlines(_chapter(["C++ and C 22"])) == 0
+
+
+def test_entries_away_from_a_chapter_s_first_page_stay():
+    """A review list in the chapter's text that names its sections with their pages is the chapter's text."""
+    from docling_core.types.doc import Size
+    doc = DoclingDocument(name="book")
+    for page in range(1, 4):
+        doc.add_page(page_no=page, size=Size(width=595, height=842))
+    doc.add_heading("Chapter 1: The Big Picture", level=1, prov=_prov(1))
+    doc.add_text(DocItemLabel.TEXT, "This book teaches you how to program in C++.", prov=_prov(1))
+    doc.add_heading("Review", level=2, prov=_prov(2))
+    group = doc.add_list_group()
+    for entry in ["C++ and C 22", "Laying the Groundwork 23"]:
+        doc.add_list_item(entry, parent=group, prov=_prov(2))
+    for section in _SECTIONS:
+        doc.add_heading(section, level=2, prov=_prov(3))
+    assert remove_chapter_outlines(doc) == 0
 
 
 # ======================================================================== lines printed on most pages

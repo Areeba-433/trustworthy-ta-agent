@@ -41,6 +41,19 @@ def test_code_rebuilt_from_the_pdf_keeps_its_own_characters():
     assert restore_symbols([block])[0].text == "double Theta1 = a114;"
 
 
+
+def test_the_symbol_font_s_private_use_codes_become_their_characters_in_code_too():
+    """The OOP book: an arrow's shaft (U+F8E7) in its notes beside program output, and "©" (U+F8E9) on the
+    copyright page, showed as boxes. The heading path gets the heading's characters too."""
+    copyright = Block(seq=0, kind="heading", text="Copyright \uf8e9 2002 by Sams", loc=Location(page=3),
+                      heading_path=["Book", "Copyright \uf8e9 2002 by Sams"])
+    blocks = restore_symbols([_block("Data is 1066 \u2190\uf8e7\uf8e7\uf8e7 object s1 displayed"), copyright,
+                              _block("x = a; // \uf8eb", "code", lines_from="pdf_text")])
+    assert blocks[0].text == "Data is 1066 ←⎯⎯⎯ object s1 displayed"
+    assert blocks[1].text == "Copyright © 2002 by Sams" and blocks[1].heading_path == ["Book", "Copyright © 2002 by Sams"]
+    assert blocks[2].text == "x = a; // ⎛"
+
+
 # ======================================================================== exponents, indexes and fractions
 
 def test_a_raised_exponent_gets_a_caret(tmp_path):
