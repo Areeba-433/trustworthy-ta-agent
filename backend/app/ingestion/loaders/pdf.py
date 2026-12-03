@@ -9,12 +9,14 @@ words ("8.6 RandomNumbers"). list_headings() makes list items of the bullet poin
 headings, false_headings() gives listing captions, numbered questions and lines in the code font Docling took for
 headings their own kind ("Listing 3.4: variable.cpp", "#include <iomanip>"), set_heading_levels() puts each
 heading under the bigger ones by its size, name_chapters() calls each chapter's heading after the PDF's bookmark
-("Chapter 9: Inheritance"), and title_page_heading() makes a paragraph of the book's title when it would head
-every section ("Fundamentals of"). Then to_blocks() makes blocks,
+("Chapter 9: Inheritance"), remove_chapter_outlines() leaves out the outline on a chapter's first page ("IN THIS
+CHAPTER", entries with printed page numbers), and title_page_heading() makes a paragraph of the book's title when
+it would head every section ("Fundamentals of"). Then to_blocks() makes blocks,
 restore_code_lines() gives code listings their lines back and tells code from sentences by font,
 remove_page_lines() takes out the lines printed in the margin of most pages that Docling left in the text (PF1.pdf's
 footer "©2015 Richard L. Halterman"), mark_exponents() keeps the exponent of a power of ten ("10^308"),
-restore_symbols() writes a math symbol Docling got only the name of ("Theta1" -> "Θ"), mark_scripts() keeps every
+restore_symbols() writes a math symbol Docling got only the name or a private-use code of ("Theta1" -> "Θ",
+U+F8E9 -> "©"), mark_scripts() keeps every
 other exponent, index and small fraction ("O(N^2)", "A_1", "1/2"), read_formulas() has a display formula with
 stacked parts read from its picture when FORMULA_OCR is on ("S = 1/(1 - A)"), order_by_position() puts what
 stands higher on a page first,
@@ -40,8 +42,8 @@ from app.ingestion.pdf_exponents import mark_exponents
 from app.ingestion.mathpix import formula_reader
 from app.ingestion.pdf_figures import join_caption_lines, link_figure_labels, mark_figures
 from app.ingestion.pdf_formulas import read_formulas
-from app.ingestion.pdf_furniture import (remove_chapter_tabs, remove_contents_and_index, remove_page_lines,
-                                         remove_running_heads)
+from app.ingestion.pdf_furniture import (remove_chapter_outlines, remove_chapter_tabs, remove_contents_and_index,
+                                         remove_page_lines, remove_running_heads)
 from app.ingestion.pdf_headings import respace_headings, split_long_headings
 from app.ingestion.pdf_images import add_missed_pictures
 from app.ingestion.pdf_labels import drop_blank_page_notes, theorem_labels
@@ -86,6 +88,8 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         set_heading_levels(conversion.document, path)
     with timer("chapters"):
         name_chapters(conversion.document, path)
+    with timer("outlines"):
+        remove_chapter_outlines(conversion.document)
     with timer("title_heading"):
         title_page_heading(conversion.document)
     with timer("blocks"):
