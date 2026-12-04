@@ -1,8 +1,9 @@
 """Script-made PowerPoint decks for tests and measurements: one builder per case, nothing from real courses.
 
 Every picture is drawn in memory with Pillow (shapes only, no words), every text is a made-up label from TEXTS, and
-nothing is written to disk unless write_deck() or write_all() is asked to. Used by test_pptx_fixtures.py,
-scripts/try_pptx.py and scripts/pptx_gap_check.py.
+nothing is written to disk unless write_deck() or write_all() is asked to. Equations are written here as OMML, the
+way PowerPoint saves them; their letters stay out of TEXTS, because one letter would match any printed word. Used by
+test_pptx_fixtures.py, test_pptx_equations.py, scripts/try_pptx.py and scripts/pptx_gap_check.py.
 
     python -m tests.ingestion.pptx_fixtures <folder>      # writes every deck into <folder>, prints the paths
 
@@ -18,6 +19,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from lxml import etree
 from PIL import Image, ImageDraw
@@ -78,6 +80,14 @@ TEXTS = {                     # every string any deck contains; tests check none
         "panel": ["FIXTURE STEP ONE", "Fixture panel sentence one", "Fixture panel sentence two"],
         "boards": ["Fixture board one", "Fixture board two"],
         "tiles": [["11", "12", "13", "14"], ["21", "22", "23", "24"]],
+    },
+    "equations": {
+        "titles": ["Fixture equation alone", "Fixture words and an equation", "Fixture equation between boxes",
+                   "Fixture equation on a hidden slide", "Fixture equation without properties",
+                   "Fixture hidden text box", "Fixture math italic letters"],
+        "lead": "Fixture words before the equation", "tail": "fixture words after the equation",
+        "above": "Fixture box above the equation", "below": "Fixture box below the equation",
+        "hidden_box": "Fixture words in a hidden text box",
     },
 }
 
@@ -352,6 +362,123 @@ def add_slide_layout(deck: Deck) -> list[Slide]:
     return slides
 
 
+# ================================================================ equations (OMML), as PowerPoint saves them
+
+EQUATION_SLIDES = ["alone", "words", "between", "hidden_slide", "no_props", "hidden_box", "math_italic"]
+EQUATION_AT = (914400, 2743200, 4572000, 914400)        # left, top, width, height in EMU: 1" in, 3" down, 5" x 1"
+EQUATION_ID = 90
+MATH_RUN = '<a:rPr lang="en-US" i="1"><a:latin typeface="Cambria Math"/></a:rPr>'     # a math run's look
+MATH_ITALIC = {**{chr(ord("A") + i): chr(0x1D434 + i) for i in range(26)},
+               **{chr(ord("a") + i): chr(0x1D44E + i) for i in range(26)}, "h": "\u210e"}   # italic h is ℎ
+THETA = "\U0001d6e9"                                    # 𝛩, math-italic capital theta
+_NAMESPACES = " ".join(f'xmlns:{prefix}="{uri}"' for prefix, uri in (
+    ("mc", "http://schemas.openxmlformats.org/markup-compatibility/2006"),
+    ("p", "http://schemas.openxmlformats.org/presentationml/2006/main"),
+    ("a", "http://schemas.openxmlformats.org/drawingml/2006/main"),
+    ("a14", "http://schemas.microsoft.com/office/drawing/2010/main"),
+    ("m", "http://schemas.openxmlformats.org/officeDocument/2006/math")))
+
+
+def italic(text: str) -> str:
+    """Letters as PowerPoint 16 and WPS save an equation's letters: math-italic characters (𝑇(𝑛), not T(n))."""
+    return "".join(MATH_ITALIC.get(c, c) for c in text)
+
+
+def _math_run(text: str) -> str:
+    return f"<m:r>{MATH_RUN}<m:t>{escape(text)}</m:t></m:r>"
+
+
+def _props(name: str) -> str:
+    """A structure's properties element (m:fPr, m:dPr...), which PowerPoint always writes."""
+    return f"<m:{name}Pr><m:ctrlPr>{MATH_RUN}</m:ctrlPr></m:{name}Pr>"
+
+
+def _fraction(top: str, bottom: str) -> str:
+    return f"<m:f>{_props('f')}<m:num>{top}</m:num><m:den>{bottom}</m:den></m:f>"
+
+
+def _power(base: str, exponent: str) -> str:
+    return f"<m:sSup>{_props('sSup')}<m:e>{base}</m:e><m:sup>{exponent}</m:sup></m:sSup>"
+
+
+def _brackets(inside: str, props: bool = True) -> str:
+    """Round brackets (m:d). Without m:dPr, Docling's OMML converter raises KeyError."""
+    return f"<m:d>{_props('d') if props else ''}<m:e>{inside}</m:e></m:d>"
+
+
+def _equation(math: str, own_line: bool = True) -> str:
+    """One equation inside a paragraph (a14:m): on its own line (m:oMathPara), or inline among words."""
+    inner = f"<m:oMath>{math}</m:oMath>"
+    return f"<a14:m>{f'<m:oMathPara>{inner}</m:oMathPara>' if own_line else inner}</a14:m>"
+
+
+def _words(text: str) -> str:
+    return f'<a:r><a:rPr lang="en-US"/><a:t>{escape(text)}</a:t></a:r>'
+
+
+def equation_box(paragraph: str, shape_id: int = EQUATION_ID, at: tuple[int, int, int, int] = EQUATION_AT) -> str:
+    """A text box the way PowerPoint saves one holding an equation: inside mc:AlternateContent, the text box in
+    mc:Choice and a copy with the same id in mc:Fallback (a picture of the equation in real decks; empty here).
+    python-pptx, and so Docling, skips the whole element. `paragraph` is the inside of the box's one a:p."""
+    left, top, width, height = at
+    names = f'<p:cNvPr id="{shape_id}" name="{"Equation" if "<a14:m>" in paragraph else "TextBox"} {shape_id}"/>'
+    return (f'<mc:AlternateContent {_NAMESPACES}><mc:Choice Requires="a14"><p:sp><p:nvSpPr>{names}'
+            f'<p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{left}" y="{top}"/>'
+            f'<a:ext cx="{width}" cy="{height}"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p>{paragraph}</a:p>'
+            f'</p:txBody></p:sp></mc:Choice><mc:Fallback><p:sp><p:nvSpPr>{names}<p:cNvSpPr/><p:nvPr/>'
+            f'</p:nvSpPr><p:spPr/></p:sp></mc:Fallback></mc:AlternateContent>')
+
+
+EQUATION_BOX = equation_box(_equation(_fraction(_math_run("a+b"), _math_run("c"))))   # the guide's box: (a+b)/c
+
+
+def _append(slide: Slide, xml: str) -> None:
+    """A shape written as XML, added after the slide's other shapes."""
+    slide.shapes._spTree.insert_element_before(etree.fromstring(xml), "p:extLst")
+
+
+def add_equation_box(deck: Deck) -> Slide:
+    """A title and the guide's equation box: (a+b)/c alone in its paragraph, in plain letters."""
+    slide = _slide(deck, "title_only", TEXTS["equations"]["titles"][0])
+    _append(slide, EQUATION_BOX)
+    return slide
+
+
+def add_equations(deck: Deck) -> list[Slide]:
+    """Seven titled slides whose equations sit in text boxes python-pptx and Docling never see (EQUATION_SLIDES).
+
+    Letters are math-italic, as PowerPoint saves them, except on slide 1.
+    1 alone: the guide's box, (a+b)/c, alone in its paragraph, in plain letters.
+    2 words: one paragraph: words, an inline equation 𝑐, more words.
+    3 between: a text box above the equation box (𝑥²) and one below it. The lower one reuses the equation box's
+      id: ids are not unique on a slide, so a lookup by id finds the wrong box.
+    4 hidden_slide: a hidden slide with an equation box, 𝑛(𝑛+1)/2 as a fraction.
+    5 no_props: brackets without m:dPr, (𝑛+1): Docling's converter raises KeyError on them.
+    6 hidden_box: a text box inside mc:AlternateContent with words and no equation.
+    7 math_italic: 𝑇(𝑛)=𝑎𝑇(𝑛/𝑏)+𝛩(𝑛), the n/b as a fraction: Docling writes "\\mathit{T" for 𝑇, never closed.
+    """
+    texts = TEXTS["equations"]
+    alone = add_equation_box(deck)
+    words, between, hidden, no_props, hidden_box, math_italic = (
+        _slide(deck, "title_only", title) for title in texts["titles"][1:])
+    _append(words, equation_box(_words(texts["lead"] + " ") + _equation(_math_run(italic("c")), own_line=False)
+                                + _words(" " + texts["tail"])))
+    _textbox(between.shapes, texts["above"], left=1.0, top=1.8)
+    _append(between, equation_box(_equation(_power(_math_run(italic("x")), _math_run("2")))))
+    below = _textbox(between.shapes, texts["below"], left=1.0, top=4.5)
+    below._element.nvSpPr.cNvPr.id = EQUATION_ID
+    _append(hidden, equation_box(_equation(_fraction(_math_run(italic("n")) + _brackets(_math_run(italic("n+1"))),
+                                                     _math_run("2")))))
+    hidden._element.set("show", "0")
+    _append(no_props, equation_box(_equation(_brackets(_math_run(italic("n+1")), props=False))))
+    _append(hidden_box, equation_box(_words(texts["hidden_box"])))
+    _append(math_italic, equation_box(_equation(
+        _math_run(italic("T")) + _brackets(_math_run(italic("n"))) + _math_run("=" + italic("aT"))
+        + _brackets(_fraction(_math_run(italic("n")), _math_run(italic("b"))))
+        + _math_run("+" + THETA) + _brackets(_math_run(italic("n"))))))
+    return [alone, words, between, hidden, no_props, hidden_box, math_italic]
+
+
 def add_logo(slide: Slide) -> Picture:
     """The same small picture in the same corner: template decoration."""
     return _picture(slide, picture_png(LOGO_PX, seed=9), left=8.3, top=0.2, width=1.4)
@@ -437,6 +564,7 @@ BUILDERS: dict[str, Callable[[], Deck]] = {
     "mixed_deck": build_mixed_deck,
     "text_box_titles": _single(add_text_box_titles),
     "slide_layout": _single(add_slide_layout),
+    "equations": _single(add_equations),
 }
 
 

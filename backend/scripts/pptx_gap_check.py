@@ -23,7 +23,7 @@ from pptx.shapes.picture import Picture
 
 from app.core.config import settings
 from app.ingestion.cleaning.common import title_from_filename
-from tests.ingestion.pptx_fixtures import BUILDERS, MIXED_SLIDES, TEXTS, census, write_deck
+from tests.ingestion.pptx_fixtures import BUILDERS, EQUATION_SLIDES, MIXED_SLIDES, TEXTS, census, write_deck
 
 SHORT = {"heading": "H", "paragraph": "P", "list_item": "L", "table": "T", "caption": "C", "figure_text": "FT",
          "slide_notes": "N", "code": "Co", "formula": "Fo", "figure": "F", "transcript": "Tr"}
@@ -121,6 +121,19 @@ def layout_check(blocks: list) -> str:
             f"footer dropped {yes(not any('footer' in text for text in texts))}, sections {sections}/4")
 
 
+def equations_check(blocks: list) -> str:
+    """The equations deck: formula blocks and their LaTeX, the paragraph of words and an equation, the hidden text
+    box with no equation, the equation box between two text boxes, and LaTeX left broken by math-italic letters."""
+    formulas = [b for b in blocks if b.kind == "formula"]
+    latex = [b.extra["latex"] for b in formulas if "latex" in b.extra]
+    inline = [x for b in blocks if b.kind == "paragraph" for x in b.extra.get("inline_latex", [])]
+    broken = sum("\\mathit" in x or x.count("{") != x.count("}") for x in latex + inline)
+    between = [b.kind for b in blocks if b.loc.slide == EQUATION_SLIDES.index("between") + 1 and b.kind != "heading"]
+    return (f"formulas {len(formulas)}/5, latex {len(latex)}/4, inline latex {len(inline)}/1, "
+            f"hidden box words {found([TEXTS['equations']['hidden_box']], blocks)}/1, "
+            f"between boxes {yes(between == ['paragraph', 'formula', 'paragraph'])}, broken latex {broken}")
+
+
 def order_kept(blocks: list) -> bool:
     joined = "\n".join(b.text for b in blocks)
     places = [joined.find(text) for text in TEXTS["order"]]
@@ -149,6 +162,7 @@ CHECKS: dict[str, Callable[[list, Any, int], str]] = {
     "text_box_titles": lambda b, c, s: f"headings {sum(x.kind == 'heading' for x in b)}/2, "
                                        f"under own title {yes(under_own_title(b))}",
     "slide_layout": lambda b, c, s: layout_check(b),
+    "equations": lambda b, c, s: equations_check(b),
 }
 
 
