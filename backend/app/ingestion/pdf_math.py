@@ -3,7 +3,10 @@
 - symbols: a math font that does not say which character each of its shapes is gives Docling the shape's name
   instead: "Theta1(N log N)" for Θ(N log N), "Omega1" for Ω, "Delta1" for Δ, and "a114" for a bullet
   (DataStructures.pdf: 200 blocks). A student who asks about Θ finds nothing. restore_symbols() writes the
-  character.
+  character. The Symbol font's pieces of long arrows and big brackets, and its sans-serif ©, ® and ™, have no
+  character of their own: the PDF's text has the private-use code Adobe's glyph list gives them, which shows as
+  a box (the OOP book: U+F8E7, the shaft of an arrow "←", 36 times in 9 blocks). restore_symbols() writes the
+  nearest character: "←⎯⎯⎯", "©".
 - scripts: the PDF prints an exponent smaller and higher than the text, an index smaller and lower; the text layer
   has only the characters, so N² became "N 2" and X^(A+B) "X A+B" (DataStructures.pdf page 71 on: 60 blocks with
   O(N 2) alone). mark_scripts() finds each raised or lowered run of characters in the PDF, by its size and
@@ -11,6 +14,7 @@
   "O(N^2)", "X^(A+B)", "log_2 N".
 
 Both leave code alone: a listing rebuilt from the PDF has its own characters, and "a114" or "N2" there is code.
+A private-use code is no character of any listing, so it is written in code too.
 Docling's code label is checked, though: a block it called code (and that was not rebuilt from the PDF) is code
 only when its text has a sign only code has: ; { } // /* or a keyword (the code-sign check, Experiment 1: 120 of
 120 hand-labelled blocks right). One with none gets its scripts: the sum on DataStructures.pdf page 313, a
@@ -40,6 +44,9 @@ _GREEK = dict(zip("Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lamb
 _SYMBOLS = {f"{name}1": big for name, (big, _) in _GREEK.items()} | \
            {f"{name.lower()}1": small for name, (_, small) in _GREEK.items()}
 _SYMBOL = re.compile(r"\b(" + "|".join(_SYMBOLS) + r")\b")
+# the Symbol font's shapes that have no character, by the private-use code of Adobe's glyph list (U+F8E5 to U+F8FE):
+# radicalex, arrowvertex, arrowhorizex, registersans, copyrightsans, trademarksans, then the pieces of big brackets
+_SYMBOL_FONT = str.maketrans(dict(zip(map(chr, range(0xF8E5, 0xF8FF)), "‾⏐⎯®©™⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪⎮⎞⎟⎠⎤⎥⎦⎫⎬⎭", strict=True)))
 _BULLET_NAME = re.compile(r"\ba114\b\s?")    # the bullet's name; Docling already starts the list item with "- "
 _FROM_PDF = "pdf_text"                       # extra["lines_from"] of a code block rebuilt from the PDF's characters
 
@@ -84,17 +91,25 @@ class _Glyph:
 
 def restore_symbols(blocks: Sequence[Block]) -> list[Block]:
     """The same blocks; a Greek letter's name ("Theta1") becomes the letter, a bullet's name ("a114") goes, or
-    becomes "•" inside a line."""
+    becomes "•" inside a line, and a Symbol-font private-use code becomes its character (U+F8E9 -> "©"). The
+    heading path gets the same, as the heading's own text does."""
     out, changed = [], 0
     for block in blocks:
+        text = block.text.translate(_SYMBOL_FONT)
         if not (block.kind == "code" and block.extra.get("lines_from") == _FROM_PDF):
-            text = _bullets(_SYMBOL.sub(lambda m: _SYMBOLS[m.group(1)], block.text))
-            if text and text != block.text:
-                changed += 1
-                block = block.model_copy(update={"text": text})
+            text = _restored(text)
+        path = block.heading_path[:1] + [_restored(name) for name in block.heading_path[1:]]
+        if (text and text != block.text) or path != block.heading_path:
+            changed += 1
+            block = block.model_copy(update={"text": text or block.text, "heading_path": path})
         out.append(block)
     logger.info("symbol names: characters restored in %d blocks", changed)
     return out
+
+
+def _restored(text: str) -> str:
+    """`text` with its symbol names and private-use codes written as their characters."""
+    return _bullets(_SYMBOL.sub(lambda m: _SYMBOLS[m.group(1)], text.translate(_SYMBOL_FONT)))
 
 
 def _bullets(text: str) -> str:

@@ -7,7 +7,9 @@ from app.ingestion.converter import Conversion
 from app.ingestion.dispatcher import ingest_file
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.loaders import pdf
-from app.ingestion.pdf_structure import join_page_listings, list_headings, name_chapters, set_heading_levels
+from app.ingestion.pdf_structure import (false_headings, join_page_listings, list_headings, name_chapters,
+                                        title_page_heading,
+                                        set_heading_levels)
 from conftest import write_pdf
 
 
@@ -166,6 +168,92 @@ def test_a_heading_that_starts_with_a_bullet_becomes_a_list_item():
         ("paragraph", "Objects match real things.", ["Real-World Modeling"], 1)]
 
 
+# ======================================================================== captions, questions, code taken for headings
+
+# (font, point size, baseline, text): a page like PF1.pdf's. F1 Helvetica-Bold for headings, F2 Times-Roman for
+# text, F3 Courier for code: the listing at the bottom gives Courier enough letters to be known as fixed-width.
+CODE = ["int main() {", "    int sum = 0;", "    for (int i = 0; i < 10; i++)", "        sum += i;",
+        "    cout << sum << endl;", "}"]
+TAKEN = [("/F1", 13, 780, "3.3 Identifiers"), ("/F2", 10, 760, "A name must start with a letter."),
+         ("/F3", 9, 740, "#include <iomanip>"), ("/F2", 10, 720, "It declares setw."),
+         ("/F3", 9, 700, "deleteMin"), ("/F2", 10, 680, "It removes the smallest item."),
+         ("/F1", 11, 660, "Listing 3.4: variable.cpp"), ("/F2", 10, 640, "It prints a variable."),
+         ("/F2", 10, 620, "3. Is the inner loop guaranteed to always terminate?"), ("/F2", 10, 600, "It is.")]
+
+
+def _taken_pdf(tmp_path, heading_font: str = "/F1"):
+    rows = [(heading_font if font == "/F1" else font, size, y, text) for font, size, y, text in TAKEN]
+    rows += [("/F3", 9, 560 - 11.5 * n, line) for n, line in enumerate(CODE)]
+    content = "\n".join(f"BT {font} {size} Tf 72 {y} Td ({text}) Tj ET" for font, size, y, text in rows)
+    return write_pdf(tmp_path / "taken.pdf", [content], fonts=("Helvetica-Bold", "Times-Roman", "Courier"))
+
+
+def _taken_doc() -> DoclingDocument:
+    """Docling's result: every line with an odd number is text, every other one a heading."""
+    doc = DoclingDocument(name="book")
+    doc.add_page(page_no=1, size=Size(width=595, height=842))
+    for n, (_, size, y, text) in enumerate(TAKEN):
+        if n % 2:
+            doc.add_text(DocItemLabel.TEXT, text, prov=_prov(size, y, text))
+        else:
+            doc.add_heading(text, level=1, prov=_prov(size, y, text))
+    return doc
+
+
+def test_captions_questions_and_code_taken_for_headings_get_their_own_kind(tmp_path):
+    """PF1.pdf: 81 of its 348 headings were a listing's caption, an exercise question or a line in the code font.
+    One name in the code font stays a heading: DataStructures.pdf names subsections "deleteMin" and "buildHeap"."""
+    doc = _taken_doc()
+    assert false_headings(doc, _taken_pdf(tmp_path)) == 3
+    assert [(b.kind, b.text, b.heading_path[1:]) for b in to_blocks(doc, "pdf", "Book")] == [
+        ("heading", "3.3 Identifiers", ["3.3 Identifiers"]),
+        ("paragraph", "A name must start with a letter.", ["3.3 Identifiers"]),
+        ("code", "#include <iomanip>", ["3.3 Identifiers"]),
+        ("paragraph", "It declares setw.", ["3.3 Identifiers"]),
+        ("heading", "deleteMin", ["deleteMin"]),
+        ("paragraph", "It removes the smallest item.", ["deleteMin"]),
+        ("caption", "Listing 3.4: variable.cpp", ["deleteMin"]),
+        ("paragraph", "It prints a variable.", ["deleteMin"]),
+        ("list_item", "3. Is the inner loop guaranteed to always terminate?", ["deleteMin"]),
+        ("paragraph", "It is.", ["deleteMin"])]
+
+
+def test_a_book_whose_headings_are_in_a_fixed_width_font_keeps_them(tmp_path):
+    """All headings in Courier: that is the book's heading font, not code. Captions and questions still change."""
+    doc = _taken_doc()
+    assert false_headings(doc, _taken_pdf(tmp_path, heading_font="/F3")) == 2
+    assert [b.text for b in to_blocks(doc, "pdf", "Book") if b.kind == "heading"] == [
+        "3.3 Identifiers", "#include <iomanip>", "deleteMin"]
+
+
+# ======================================================================== the title page's heading
+
+def _book_with_headings(headings: list[tuple[str, int, int]]) -> DoclingDocument:
+    """(text, level, page) for each heading, a sentence under each."""
+    doc = DoclingDocument(name="book")
+    for page in range(1, 13):
+        doc.add_page(page_no=page, size=Size(width=595, height=842))
+    for n, (text, level, page) in enumerate(headings):
+        doc.add_heading(text, level=level, prov=_prov(20, 700, text, page))
+        doc.add_text(DocItemLabel.TEXT, f"Sentence {n}.", prov=_prov(10, 600, "x", page))
+    return doc
+
+
+def test_the_title_page_s_heading_heads_no_section():
+    """PF1.pdf: "Fundamentals of", printed biggest on the title page, was the one level-1 heading."""
+    doc = _book_with_headings([("Fundamentals of", 1, 1), ("Preface", 2, 11), ("The Context", 2, 12)])
+    assert title_page_heading(doc) == 1
+    blocks = to_blocks(doc, "pdf", "PF1")
+    assert [(b.kind, b.text) for b in blocks[:2]] == [("paragraph", "Fundamentals of"), ("paragraph", "Sentence 0.")]
+    assert {tuple(b.heading_path) for b in blocks} == {("PF1",), ("PF1", "Preface"), ("PF1", "The Context")}
+
+
+def test_a_first_heading_that_shares_its_level_or_its_page_stays():
+    chapters = _book_with_headings([("Trees", 1, 1), ("Sorting", 1, 5)])                  # DataStructures' chapters
+    lecture = _book_with_headings([("Lecture 5: Trees", 1, 1), ("Introduction", 2, 1)])   # a title above a section
+    assert title_page_heading(chapters) == 0 and title_page_heading(lecture) == 0
+
+
 # ======================================================================== listings cut by a page break
 
 def _block(seq: int, kind: str, text: str, page: int, path: str = "Arrays") -> Block:
@@ -208,4 +296,5 @@ def test_the_pdf_loader_builds_the_book_s_structure(tmp_path, monkeypatch, data_
     monkeypatch.setattr(pdf, "convert", lambda *args, **kwargs: Conversion(doc))
     parsed = ingest_file(path, "r1", "c1")
     assert parsed.blocks[-1].heading_path == [parsed.title, "Chapter 9: Inheritance"]
-    assert {"list_headings", "heading_levels", "chapters", "page_listings"} <= set(parsed.quality.seconds_taken)
+    assert {"list_headings", "false_headings", "heading_levels", "chapters", "page_listings"} <= set(
+        parsed.quality.seconds_taken)

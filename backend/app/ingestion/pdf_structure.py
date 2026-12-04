@@ -11,10 +11,12 @@ came from. A book shows its structure in two ways that Docling does not use:
   calls that chapter's heading "Chapter 9: Inheritance", so every chunk of the chapter carries the number a student
   asks about.
 
-Two smaller fixes: list_headings() turns the "headings" that are really bullet points (book page 43) into list items,
-and join_page_listings() makes one block of a code listing that a page break cut in two (278 in the OOP book).
+Smaller fixes: list_headings() turns the "headings" that are really bullet points (book page 43) into list items;
+false_headings() gives listing captions, numbered exercise questions and lines of code that Docling took for headings
+back their own kind (81 in PF1.pdf); and join_page_listings() makes one block of a code listing that a page break cut
+in two (278 in the OOP book).
 
-The first three run on Docling's result before to_blocks(), which builds the heading paths from the levels;
+All but the last run on Docling's result before to_blocks(), which builds the heading paths from the levels;
 join_page_listings() runs on the blocks, after order_by_position().
 """
 import logging
@@ -29,7 +31,7 @@ import pypdfium2 as pdfium
 from docling_core.types.doc import ContentLayer, DocItemLabel, DoclingDocument, SectionHeaderItem, TextItem
 
 from app.ingestion.contract import Block
-from app.ingestion.pdf_code import _Page
+from app.ingestion.pdf_code import _font_kinds, _Page
 from app.ingestion.pdf_headings import _found_lines
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,10 @@ _BULLET = re.compile(r"^[·•▪◦‣●○■□►]\s*(\S.*)$")
 _CHAPTER = re.compile(r"^(\d{1,3}|[A-Z])\s+(\S.*?)\s*$")            # a top-level bookmark: "9 Inheritance"
 _LABEL = re.compile(r"(?i)^(?:chapter|appendix)(?:\s+(\d{1,3}|[A-Z]))?$")   # "CHAPTER 9", printed on its first page
 _NEW_FILE = re.compile(r"^\s*(?://|#|/\*|--)\s*[\w.-]+\.\w{1,4}\b")   # "// parts.cpp": a listing starts with its name
+_LISTING = re.compile(r"(?i)^(?:listing|program)\s+[A-Z]?\d*(?:\.\d+)*\s*:")  # "Listing 3.4: variable.cpp"
+_QUESTION = re.compile(r"^\d{1,3}\.\s+(?:[a-z]|.*[?:]\s*$)")   # "3. Is the inner loop ... terminate?"
+_NAME = re.compile(r"[A-Za-z_]\w{0,29}")   # one name in the code font: a real heading ("deleteMin")
+_CODE_SHARE = 0.9       # a heading with this share of its characters in a fixed-width font is a line of code
 
 
 # ======================================================================== bullet points Docling took for headings
@@ -62,6 +68,65 @@ def list_headings(doc: DoclingDocument) -> int:
         found += 1
     logger.info("%d bullet points Docling read as headings made list items", found)
     return found
+
+
+# ======================================================================== captions, questions, code taken for headings
+
+def false_headings(doc: DoclingDocument, path: Path) -> int:
+    """Give back their own kind to the "headings" that are a listing's caption, a numbered exercise question or a
+    line of code; changes `doc` in place and returns how many there were. Each was the section name of the blocks
+    after it: in PF1.pdf 81 of the 348 headings were such lines ("Listing 3.4: variable.cpp", "3. Is the inner
+    loop guaranteed to always terminate?", "#include <iomanip>", "3.14f"), and 311 of 1,031 chunks carried one in
+    their heading path.
+
+    A line of code is a heading set in the book's fixed-width font (from the PDF, as restore_code_lines() reads it).
+    One name in that font stays a heading: DataStructures.pdf names subsections after operations ("deleteMin").
+    When most headings are in a fixed-width font, that is the book's heading font, and none is changed."""
+    headings = _headings(doc)
+    if not headings:
+        return 0
+    pages: dict[int, _Page | None] = {}
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        fonts = _font_kinds(pdf)
+        code = {item.self_ref for item in headings if any(fonts.values()) and _in_code_font(item, pdf, pages, fonts)}
+    finally:
+        pdf.close()
+    if 3 * len(code) >= len(headings):
+        code = set()
+    counts: Counter = Counter()
+    for item in headings:
+        text = item.text.strip()
+        prov = item.prov[0].model_copy() if item.prov else None
+        if _LISTING.match(text):
+            doc.insert_text(sibling=item, label=DocItemLabel.CAPTION, text=text, orig=item.orig, prov=prov,
+                            after=False)
+            counts["captions"] += 1
+        elif _QUESTION.match(text):
+            number, question = text.split(None, 1)
+            group = doc.insert_list_group(sibling=item, after=False)
+            doc.add_list_item(question, enumerated=True, marker=number, orig=item.orig, prov=prov, parent=group)
+            counts["questions"] += 1
+        elif item.self_ref in code:
+            doc.insert_code(sibling=item, text=text, orig=item.orig, prov=prov, after=False)
+            counts["code"] += 1
+        else:
+            continue
+        item.content_layer = ContentLayer.FURNITURE          # kept in the document, out of the blocks
+    logger.info("headings that were not headings: %d listing captions, %d questions, %d lines of code",
+                counts["captions"], counts["questions"], counts["code"])
+    return sum(counts.values())
+
+
+def _in_code_font(item: SectionHeaderItem, pdf: pdfium.PdfDocument, pages: dict[int, _Page | None],
+                  fonts: dict[str, bool]) -> bool:
+    if len(item.prov) != 1 or _NAME.fullmatch(item.text.strip()):
+        return False
+    found = _found_lines(item, pdf, pages, fonts)
+    if found is None:
+        return False
+    chars = [c for line in found[0] for c in line if not c.text.isspace()]
+    return bool(chars) and sum(c.fixed is True for c in chars) >= _CODE_SHARE * len(chars)
 
 
 # ======================================================================== heading levels from heading sizes
@@ -88,6 +153,28 @@ def set_heading_levels(doc: DoclingDocument, path: Path) -> int:
     logger.info("heading levels from %d heading sizes (common sizes %s); %d headings not measured",
                 measured, common, len(headings) - measured)
     return measured
+
+
+def title_page_heading(doc: DoclingDocument) -> int:
+    """Make a paragraph of the book's title when Docling read it as a heading above every chapter: the first
+    heading of all, the only one of the top level, alone on its page. PF1.pdf's title page prints "Fundamentals of"
+    biggest of all, so it became level 1, the chapters level 2, and it headed every chunk's section path. The
+    book's title already starts every path (document_title()). A first heading that shares its page with others
+    (a lecture's title above its first section), or a top level many headings share (DataStructures.pdf's
+    chapters), stays. Changes `doc` in place; returns 1 when the title became a paragraph, else 0."""
+    headings = [item for item, _ in doc.iterate_items(included_content_layers={ContentLayer.BODY})
+                if isinstance(item, SectionHeaderItem) and item.text.strip() and item.prov]
+    if len(headings) < 2:
+        return 0
+    title, top = headings[0], min(item.level for item in headings)
+    page = title.prov[0].page_no
+    if title.level != top or any(item.level == top or item.prov[0].page_no == page for item in headings[1:]):
+        return 0
+    doc.insert_text(sibling=title, label=DocItemLabel.TEXT, text=title.text, orig=title.orig or title.text,
+                    prov=title.prov[0].model_copy(), after=False)
+    title.content_layer = ContentLayer.FURNITURE
+    logger.info("the title page's heading %r made a paragraph", title.text)
+    return 1
 
 
 def _headings(doc: DoclingDocument) -> list[SectionHeaderItem]:
