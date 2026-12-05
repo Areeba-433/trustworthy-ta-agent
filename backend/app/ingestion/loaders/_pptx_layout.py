@@ -3,7 +3,8 @@
 Docling reads a slide in rows: it sorts shapes by their top edge and reads left to right within a row (0.05 inch
 tolerance). That suits one column and mixes side-by-side layouts: the label row of three cards came before all three
 values, and a map on the left was read into the step panel beside it. Every block keeps its Docling id in
-extra["ref"], and Docling gives each shape's box (EMU, from the slide's top-left corner), so here:
+extra["ref"], and Docling gives each shape's box (EMU, from the slide's top-left corner); a block Docling never saw
+(an equation text box) brings its own box in extra["emu_box"]. So here:
 - drop_position_footers(): a thin text at the same place at the bottom of most slides is a footer, even when its
   words change from slide to slide (one real deck adds the topic: "... | Topic 9 · What Is a Heuristic?");
 - code_blocks(): a shape in a fixed-width font (the PDF loader's rule too), or whose lines are indented like code,
@@ -60,6 +61,8 @@ class Places:
 
     def of(self, block: Block) -> Box | None:
         boxes = [b for b in (self.of_item(self.items.get(ref)) for ref in refs(block)) if b is not None]
+        if not boxes and block.extra.get("emu_box"):
+            return tuple(block.extra["emu_box"])     # left, top, right, bottom in EMU, as Docling's boxes
         return _union(boxes) if boxes else None
 
     def size(self, slide: int) -> tuple[float, float]:
