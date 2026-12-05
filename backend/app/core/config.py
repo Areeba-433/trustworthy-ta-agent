@@ -47,9 +47,11 @@ class Settings(BaseSettings):
     # CAPTCHA (Cloudflare Turnstile) - leave unset to disable enforcement
     # locally; set a real secret from the Turnstile dashboard for prod.
     TURNSTILE_SECRET_KEY: str = os.getenv("TURNSTILE_SECRET_KEY", "")
-        # Ingestion
+    # Ingestion
     INGESTION_DATA_DIR: str = os.getenv("INGESTION_DATA_DIR", "data/ingestion")
     INGESTION_MAX_FILE_MB: int = int(os.getenv("INGESTION_MAX_FILE_MB", 50))
+    # Course files uploaded by teachers. Relative to the folder the server runs from (backend/).
+    UPLOADS_DIR: str = os.getenv("UPLOADS_DIR", "data/uploads")
     # Display formulas in PDFs: "mathpix" reads them with Mathpix (keys below, from .env only); "off" keeps the
     # PDF's own text. Off unless set, so nothing changes for anyone without keys.
     FORMULA_OCR: str = os.getenv("FORMULA_OCR", "off")
