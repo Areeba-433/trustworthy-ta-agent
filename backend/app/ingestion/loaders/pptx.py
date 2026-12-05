@@ -110,7 +110,7 @@ def extract(path: Path, file_sha256: str | None, title: str) -> Extraction:
     with timer("layout"):
         monospace = {(s.slide, s.emu) for slide in deck.slides for s in slide.shapes if s.monospace and s.emu}
         blocks = layout.code_blocks(blocks, doc, monospace)
-        blocks = layout.reading_order(layout.number_cells(blocks, doc, title), doc)
+        blocks = layout.reading_order(layout.number_cells(blocks, doc, title), doc, card_boxes(deck))
         blocks = layout.section_labels(_title_first(blocks), doc)
     with timer("charts_figures"):
         blocks = layout.mark_figures(layout.insert(blocks, _chart_tables(doc, blocks, title)), doc)
@@ -267,6 +267,22 @@ def _chart_tables(doc: "DoclingDocument", blocks: list[Block], title: str) -> li
             found.append(_new_block("table", text, picture.prov[0].page_no, blocks, title,
                                     figure_id=figure_name(picture), ref=picture.self_ref))
     return found
+
+
+def card_boxes(deck: shapes.Deck) -> dict[int, list[tuple[int, int, int, int]]]:
+    """Per slide, the boxes (left, top, right, bottom in EMU) of the rectangles with no text and no picture drawn on
+    the slide itself: the cards and panels behind text, which the layout rules read as one part each. Lines, arrows
+    and circles are a diagram's, not cards (one real deck draws a map's roads as 116 line shapes). Scripts read it
+    too (scripts/pptx_report.py)."""
+    cards: dict[int, list[tuple[int, int, int, int]]] = {}
+    for slide in deck.slides:
+        for shape in slide.shapes:
+            rectangle = shape.geometry == "rect" or shape.geometry.endswith("Rect")      # roundRect, snip1Rect...
+            if shape.tag == "sp (shape)" and rectangle and shape.top is not None and shape.emu and not shape.lines \
+                    and not shape.picture_fill:
+                left, top, width, height = shape.emu
+                cards.setdefault(slide.number, []).append((left, top, left + width, top + height))
+    return cards
 
 
 def _hidden_text_blocks(deck: shapes.Deck, blocks: list[Block], title: str) -> list[Block]:

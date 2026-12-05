@@ -10,8 +10,8 @@
 - Text Docling never sees. python-pptx, and so Docling, skips every shape inside mc:AlternateContent, and PowerPoint
   wraps each text box holding an equation in one; those paragraphs are read here, with their boxes from the XML, and
   loaders/pptx.py makes them blocks. Each equation is written in the team's plain notation with its LaTeX kept
-  (Docling's OMML converter, on plain letters), as linear text where the converter fails. SmartArt text is read
-  from the slide's diagram-data part.
+  (Docling's OMML converter, on plain letters, with the few forms it gets wrong repaired), as linear text where the
+  converter fails. SmartArt text is read from the slide's diagram-data part.
 
 The deck is opened once: python-pptx reads the zip once, and diagram parts come from the package already in memory.
 Nothing here decides what becomes a block; loaders/pptx.py does.
@@ -80,6 +80,7 @@ class Shape:
     hidden_from_docling: bool = False           # inside mc:AlternateContent: python-pptx and Docling skip it
     has_equation: bool = False
     picture_fill: bool = False                  # a shape filled with a picture
+    geometry: str = ""                          # a drawn shape's preset outline: "rect", "roundRect", "line"...
     top: float | None = None                    # top edge / slide height; None inside a group (own coordinates)
     size: float = 0.0                           # largest font size of its text, in points (0: no text)
     emu: tuple[int, int, int, int] | None = None    # left, top, width, height, as python-pptx and Docling read them
@@ -165,9 +166,11 @@ def _shape(slide: int, element: Any, hidden_from_docling: bool) -> Shape:
         detail = (f"placeholder {ph_type}" if ph_type else
                   "text box" if text_box is not None and text_box.get("txBox") in ("1", "true") else "shape")
         paragraphs = tuple(_paragraph(p) for p in element.iterfind(f"{_q('p:txBody')}/{_q('a:p')}"))
+        geometry = element.find(f"{_q('p:spPr')}/{_q('a:prstGeom')}")
         return Shape(slide, f"{prefix}sp ({detail})", "text", ph_type, paragraphs, hidden_from_docling,
                      has_equation=element.find(f".//{_q('m:oMath')}") is not None,
-                     picture_fill=element.find(f"{_q('p:spPr')}/{_q('a:blipFill')}") is not None)
+                     picture_fill=element.find(f"{_q('p:spPr')}/{_q('a:blipFill')}") is not None,
+                     geometry=geometry.get("prst", "") if geometry is not None else "")
     if name == "graphicFrame":
         data = element.find(f"{_q('a:graphic')}/{_q('a:graphicData')}")
         kind = FRAME_KINDS.get(data.get("uri") if data is not None else "", "unknown")
@@ -342,7 +345,7 @@ def _equation(node: Any) -> tuple[str, list[str]]:
 
     node = _math_letters(node)
     try:
-        found = [str(oMath2Latex(math)).strip() for math in node.iter(_q("m:oMath"))]
+        found = [repair_latex(str(oMath2Latex(math)).strip()) for math in node.iter(_q("m:oMath"))]
     except Exception:
         return linear_math(node), []
     lines = [line.strip() for latex in found for line in latex_to_plain(latex).splitlines() if line.strip()]
@@ -359,6 +362,63 @@ def _math_letters(node: Any) -> Any:
         t.text = "".join(unicodedata.normalize("NFKC", c) if 0x1D400 <= ord(c) <= 0x1D7FF else c
                          for c in t.text or "")
     return node
+
+
+_TEXT_SYMBOL = re.compile(r"\\text\{\s*\\(text[a-z]+)\s*\}")
+_TEXT_SYMBOLS = {"textrightarrow": r"\rightarrow", "textleftarrow": r"\leftarrow", "textuparrow": r"\uparrow",
+                 "textdownarrow": r"\downarrow", "textdiv": r"\div", "textperiodcentered": r"\cdot",
+                 "textbullet": r"\bullet", "textellipsis": r"\ldots", "textdegree": r"^{\circ}", "textlnot": r"\neg"}
+_BARE_FUNCTION = re.compile(r"(?<![\\A-Za-z])(log|ln|lg|exp|sin|cos|tan|sec|csc|cot|max|min|sup|inf|lim|gcd|det|arg)"
+                            r"(?=[_^])")
+_OPEN_DOUBLE_STRUCK = re.compile(r"\\mathbb\{([A-Z])(?!\})")
+_NO_BAR = r"\genfrac{}{}{0pt}{}"
+
+
+def repair_latex(latex: str) -> str:
+    """The forms Docling's OMML converter writes wrong, in the form renderers and latex_to_plain() read: an arrow or
+    a dot typed in an equation (\\text{ \\textrightarrow }, which shows in plain text as "\\textrightarrow"), a
+    function with a subscript that lost its backslash (log_{2}n, plain "log_2n"), a binomial
+    (\\genfrac{}{}{0pt}{}{n}{k}, plain "genfrac 0ptnk") and ℝ, ℕ, ℤ left open (\\mathbb{R). Counted on two real
+    decks: 9 functions, 2 arrows, 2 binomials in 53 equations."""
+    latex = _TEXT_SYMBOL.sub(lambda m: f" {_TEXT_SYMBOLS[m[1]]} " if m[1] in _TEXT_SYMBOLS else m[0], latex)
+    latex = _BARE_FUNCTION.sub(r"\\\1", latex)
+    latex = _OPEN_DOUBLE_STRUCK.sub(r"\\mathbb{\1}", latex)
+    return _binomials(latex)
+
+
+def _binomials(latex: str) -> str:
+    """(\\genfrac{}{}{0pt}{}{n}{k}) -> \\binom{n}{k}; without brackets around it, a stack: {n \\atop k}."""
+    out, at = [], 0
+    while (start := latex.find(_NO_BAR, at)) >= 0:
+        top, middle = _braced(latex, start + len(_NO_BAR))
+        bottom, end = _braced(latex, middle) if top is not None else (None, middle)
+        before = latex[at:start]
+        if top is None or bottom is None:
+            out.append(before + _NO_BAR)
+            at = start + len(_NO_BAR)
+            continue
+        for opening, closing in ((r"\left(", r"\right)"), ("(", ")")):
+            if before.rstrip().endswith(opening) and latex.startswith(closing, end):
+                out.append(f"{before.rstrip()[:-len(opening)]}\\binom{{{top}}}{{{bottom}}}")
+                end += len(closing)
+                break
+        else:
+            out.append(f"{before}{{{top} \\atop {bottom}}}")
+        at = end
+    return "".join(out) + latex[at:]
+
+
+def _braced(text: str, at: int) -> tuple[str | None, int]:
+    """The inside of the {...} group that starts at `at`, and where it ends; (None, at) when there is none."""
+    if not text.startswith("{", at):
+        return None, at
+    depth = 0
+    for i in range(at, len(text)):
+        if text[i] in "{}" and text[i - 1] != "\\":
+            depth += 1 if text[i] == "{" else -1
+            if depth == 0:
+                return text[at + 1:i], i + 1
+    return None, at
 
 
 def linear_math(node: Any) -> str:

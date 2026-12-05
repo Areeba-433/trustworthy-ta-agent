@@ -12,7 +12,10 @@ extra["ref"], and Docling gives each shape's box (EMU, from the slide's top-left
 - number_cells(): numbers in a row of boxes (an array drawn as cells) become one line. The shared cleaner drops a
   text that is only a number, as it would a page number; a lone number, such as a slide counter, stays dropped;
 - reading_order(): each slide is cut along its widest empty band, across or down, and again inside each part (the
-  recursive XY-cut), then read part by part, so a card's label stays with its value;
+  recursive XY-cut), then read part by part, so a card's label stays with its value. A card is also read as one
+  part when its text boxes are drawn wider than it, as generated decks draw them (a title box 4.1" wide in a
+  3.8" card, reaching into the next card): the empty shape behind them gives the card's box, so no empty band is
+  needed between the boxes themselves;
 - section_labels(): a short label above the title, repeated on neighbouring slides ("TOPIC 9 · ..."), moves into
   the heading path between the deck and the slide title;
 - mark_figures(): each picture's place, extra["figure"] = {"page": slide, "box": [left, top, right, bottom]} as
@@ -37,6 +40,8 @@ FOOTER_BAND = 0.85          # a footer starts in the bottom 15% of the slide
 FOOTER_HEIGHT = 0.08        # and is at most 8% of the slide high: one line, not a box of content
 MIN_GAP = 0.004             # an empty band this wide (share of the slide) separates two parts of a slide
 ROW_TOLERANCE = 45720       # EMU (0.05 inch, Docling's own): tops this close are one row
+CARD_MIN = 0.05             # a card (an empty shape behind text) is at least 5% of the slide wide and high
+CARD_SHARE = 0.6            # a part is in a card when at least 60% of its box lies inside the card
 CELL_GAP = 1.5              # cells of one row stand at most 1.5 cell widths apart
 LABEL_TOP = 0.3             # a section label stands in the top 30% of the slide
 LABEL_MAX_WORDS = 10
@@ -293,15 +298,59 @@ class Unit:
     index: int
 
 
-def reading_order(blocks: Sequence[Block], doc: Any) -> list[Block]:
-    """Each slide's blocks in the order its parts stand on it (recursive XY-cut); notes stay last."""
+def reading_order(blocks: Sequence[Block], doc: Any, cards: dict[int, list[Box]] | None = None) -> list[Block]:
+    """Each slide's blocks in the order its parts stand on it (recursive XY-cut), each card's parts together;
+    notes stay last. `cards`: per slide, the boxes of the empty shapes drawn behind text (left, top, right, bottom)."""
     places = Places(doc)
     out: list[Block] = []
     for slide, here in slides(blocks):
+        size = places.size(slide)
         units, loose = _units([b for b in here if b.kind != "slide_notes"], places)
-        out += [b for unit in xy_cut(units, places.size(slide)) for b in unit.blocks]
+        units = _in_cards(units, (cards or {}).get(slide, []), size)
+        out += [b for unit in xy_cut(units, size) for b in unit.blocks]
         out += loose + [b for b in here if b.kind == "slide_notes"]
     return out
+
+
+def card_of(box: Box, cards: Sequence[Box], size: tuple[float, float]) -> Box | None:
+    """The smallest card holding at least CARD_SHARE of the box: only innermost cards (a card with no card inside
+    it) at least CARD_MIN of the slide wide and high count."""
+    big = [c for c in cards if c[2] - c[0] >= CARD_MIN * size[0] and c[3] - c[1] >= CARD_MIN * size[1]]
+    inner = [c for c in big if not any(o != c and _within(o, c) for o in big)]
+    holding = [c for c in inner if _share(box, c) >= CARD_SHARE]
+    return min(holding, key=_area, default=None)
+
+
+def _in_cards(units: list[Unit], cards: Sequence[Box], size: tuple[float, float]) -> list[Unit]:
+    """The units of one card become one unit with the card's box, read inside it in their own order (a panel behind
+    the whole slide holds every unit, and its order inside is the slide's order: nothing changes)."""
+    owner = {unit.index: card_of(unit.box, cards, size) for unit in units}
+    out: list[Unit] = []
+    done: set[Box] = set()
+    for unit in units:
+        card = owner[unit.index]
+        if card is None:
+            out.append(unit)
+        elif card not in done:
+            done.add(card)
+            inside = xy_cut([u for u in units if owner[u.index] == card], size)
+            out.append(Unit(card, [b for u in inside for b in u.blocks], unit.index))
+    return out
+
+
+def _within(inner: Box, outer: Box) -> bool:
+    return outer[0] <= inner[0] and outer[1] <= inner[1] and inner[2] <= outer[2] and inner[3] <= outer[3]
+
+
+def _share(box: Box, card: Box) -> float:
+    """How much of the box lies inside the card (0 to 1)."""
+    width = min(box[2], card[2]) - max(box[0], card[0])
+    height = min(box[3], card[3]) - max(box[1], card[1])
+    return max(width, 0) * max(height, 0) / (_area(box) or 1)
+
+
+def _area(box: Box) -> float:
+    return max(box[2] - box[0], 0) * max(box[3] - box[1], 0)
 
 
 def _units(blocks: Sequence[Block], places: Places) -> tuple[list[Unit], list[Block]]:
