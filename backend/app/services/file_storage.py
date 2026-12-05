@@ -68,13 +68,16 @@ class LocalFileStorage:
         return StoredFile(size_bytes=size, sha256=digest.hexdigest())
 
     def delete(self, key: str) -> None:
-        """Remove the file and its resource folder if that is now empty. Missing is fine."""
+        """Remove the file, then every folder above it that is now empty. Missing is fine."""
         path = self._path(key)
         path.unlink(missing_ok=True)
-        try:
-            path.parent.rmdir()                       # only succeeds when the folder is empty
-        except OSError:
-            pass
+        folder = path.parent
+        while folder != self.root:                    # never remove the uploads root itself
+            try:
+                folder.rmdir()                        # only succeeds when the folder is empty
+            except OSError:
+                break                                 # not empty (other files) or already gone
+            folder = folder.parent
 
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()

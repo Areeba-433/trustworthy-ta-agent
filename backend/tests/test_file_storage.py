@@ -26,13 +26,23 @@ def test_too_large_leaves_nothing(tmp_path):
     assert not (tmp_path / "courses/c1/resources/r1").exists()
 
 
-def test_delete_removes_file_and_empty_folder_and_missing_is_fine(tmp_path):
+def test_delete_removes_file_and_empty_folders_and_missing_is_fine(tmp_path):
     s = LocalFileStorage(tmp_path)
     s.save(KEY, io.BytesIO(b"abc"), max_bytes=10)
     s.delete(KEY)
-    assert not (tmp_path / "courses/c1/resources/r1").exists()
+    assert not (tmp_path / "courses").exists()
+    assert tmp_path.exists()
     s.delete(KEY)
 
+
+def test_delete_keeps_folders_still_in_use(tmp_path):
+    s = LocalFileStorage(tmp_path)
+    other = "courses/c1/resources/r2/original.pdf"
+    s.save(KEY, io.BytesIO(b"abc"), max_bytes=10)
+    s.save(other, io.BytesIO(b"def"), max_bytes=10)
+    s.delete(KEY)
+    assert not (tmp_path / "courses/c1/resources/r1").exists()
+    assert s.exists(other)
 
 def test_unsafe_key_refused(tmp_path):
     s = LocalFileStorage(tmp_path / "root")
