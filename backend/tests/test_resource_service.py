@@ -191,3 +191,20 @@ def test_student_sees_only_ready_files_of_enrolled_course(db, storage, course):
     assert [r.id for r in service.list_for_student(STUDENT, course.id)] == [ready.id]
     with pytest.raises(NotEnrolledError):
         service.list_for_student(uuid.uuid4(), course.id)
+
+def test_audio_has_its_own_larger_limit(db, storage, course, monkeypatch):
+    monkeypatch.setattr(settings, "INGESTION_MAX_FILE_MB", 0)
+    monkeypatch.setattr(settings, "AUDIO_MAX_FILE_MB", 1)
+    audio = upload(db, storage, course, name="lecture.mp3", data=b"x" * 1000)
+    assert audio.file_type == ResourceFileType.AUDIO
+    with pytest.raises(FileTooLargeError) as error:
+        upload(db, storage, course, name="notes.pdf", data=b"y" * 1000)
+    assert error.value.limit_mb == 0
+
+
+def test_audio_over_its_limit_is_refused(db, storage, course, monkeypatch):
+    monkeypatch.setattr(settings, "AUDIO_MAX_FILE_MB", 0)
+    with pytest.raises(FileTooLargeError) as error:
+        upload(db, storage, course, name="lecture.wav", data=b"x")
+    assert error.value.limit_mb == 0
+    assert db.query(CourseResource).count() == 0

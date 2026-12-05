@@ -41,7 +41,11 @@ class EmptyFileError(Exception):
 
 
 class FileTooLargeError(Exception):
-    """The uploaded file is bigger than INGESTION_MAX_FILE_MB."""
+    """The uploaded file is bigger than the limit for its type."""
+
+    def __init__(self, limit_mb: int):
+        super().__init__(limit_mb)
+        self.limit_mb = limit_mb
 
 
 class DuplicateResourceError(Exception):
@@ -55,6 +59,11 @@ class ResourceBusyError(Exception):
 def allowed_extensions() -> List[str]:
     return sorted(SUPPORTED_EXTENSIONS)
 
+def max_upload_mb(source_type: str) -> int:
+    """The same limits the ingestion pre-check uses: audio has its own, larger one."""
+    if source_type == "audio":
+        return settings.AUDIO_MAX_FILE_MB
+    return settings.INGESTION_MAX_FILE_MB
 
 class ResourceService:
     def __init__(self, db: Session, storage: Optional[FileStorage] = None):
@@ -81,12 +90,13 @@ class ResourceService:
 
         resource_id = uuid4()
         key = f"courses/{course_id}/resources/{resource_id}/original{extension}"
-        max_bytes = settings.INGESTION_MAX_FILE_MB * 1024 * 1024
+        limit_mb = max_upload_mb(source_type)
+        max_bytes = limit_mb * 1024 * 1024
 
         try:
             stored = self.storage.save(key, stream, max_bytes)
         except SizeLimitExceeded:
-            raise FileTooLargeError()
+            raise FileTooLargeError(limit_mb)
 
         if stored.size_bytes == 0:
             self.storage.delete(key)

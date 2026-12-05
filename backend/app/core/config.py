@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     INGESTION_MAX_FILE_MB: int = int(os.getenv("INGESTION_MAX_FILE_MB", 50))
     # Course files uploaded by teachers. Relative to the folder the server runs from (backend/).
     UPLOADS_DIR: str = os.getenv("UPLOADS_DIR", "data/uploads")
+    # Audio has its own, larger limit: lecture recordings are long (WAV is about 10 MB per minute).
+    AUDIO_MAX_FILE_MB: int = int(os.getenv("AUDIO_MAX_FILE_MB", 300))
     # Display formulas in PDFs: "mathpix" reads them with Mathpix (keys below, from .env only); "off" keeps the
     # PDF's own text. Off unless set, so nothing changes for anyone without keys.
     FORMULA_OCR: str = os.getenv("FORMULA_OCR", "off")

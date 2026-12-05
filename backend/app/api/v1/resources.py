@@ -3,7 +3,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.rbac import require_role
 from app.models.user import User
@@ -91,11 +90,11 @@ async def upload_resource(
         )
     except EmptyFileError:
         raise _error(status.HTTP_400_BAD_REQUEST, "EMPTY_FILE", "The file is empty")
-    except FileTooLargeError:
+    except FileTooLargeError as error:
         raise _error(
             413,
             "FILE_TOO_LARGE",
-            f"The file is larger than {settings.INGESTION_MAX_FILE_MB} MB",
+            f"The file is larger than {error.limit_mb} MB",
         )
     except DuplicateResourceError:
         raise _error(

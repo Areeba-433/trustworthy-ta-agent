@@ -113,7 +113,7 @@ def test_upload_without_file_is_422(as_teacher):
         (CourseNotFoundError(), 404, "COURSE_NOT_FOUND"),
         (UnsupportedFileTypeError(), 400, "UNSUPPORTED_FILE_TYPE"),
         (EmptyFileError(), 400, "EMPTY_FILE"),
-        (FileTooLargeError(), 413, "FILE_TOO_LARGE"),
+        (FileTooLargeError(50), 413, "FILE_TOO_LARGE"),
         (DuplicateResourceError(), 409, "DUPLICATE_RESOURCE"),
     ],
 )
