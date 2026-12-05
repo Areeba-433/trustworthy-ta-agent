@@ -84,11 +84,24 @@ TEXTS = {                     # every string any deck contains; tests check none
     "equations": {
         "titles": ["Fixture equation alone", "Fixture words and an equation", "Fixture equation between boxes",
                    "Fixture equation on a hidden slide", "Fixture equation without properties",
-                   "Fixture hidden text box", "Fixture math italic letters", "Fixture equation in a card"],
+                   "Fixture hidden text box", "Fixture math italic letters", "Fixture equation in a card",
+                   "Fixture forms the converter writes wrong"],
         "lead": "Fixture words before the equation", "tail": "fixture words after the equation",
         "above": "Fixture box above the equation", "below": "Fixture box below the equation",
         "hidden_box": "Fixture words in a hidden text box",
         "card_above": "Fixture text above the card", "card_below": "Fixture text below the card",
+    },
+    "cards": {
+        "titles": ["Fixture three cards", "Fixture grid of cards", "Fixture panel behind everything"],
+        "card_titles": ["Fixture left card", "Fixture middle card", "Fixture right card"],
+        "card_bodies": ["Fixture words of the left card", "Fixture words of the middle card",
+                        "Fixture words of the right card"],
+        "grid_labels": ["Fixture top left label", "Fixture top right label", "Fixture bottom left label",
+                        "Fixture bottom right label"],
+        "grid_captions": ["Fixture caption under top left", "Fixture caption under top right",
+                          "Fixture caption under bottom left", "Fixture caption under bottom right"],
+        "panel": ["Fixture panel left first", "Fixture panel left second", "Fixture panel right first",
+                  "Fixture panel right second"],
     },
 }
 
@@ -366,7 +379,8 @@ def add_slide_layout(deck: Deck) -> list[Slide]:
 # ================================================================ equations (OMML), as PowerPoint saves them
 
 EQUATION_SLIDES = [
-    "alone", "words", "between", "hidden_slide", "no_props", "hidden_box", "math_italic", "in_group"]
+    "alone", "words", "between", "hidden_slide", "no_props", "hidden_box", "math_italic", "in_group",
+    "converter_forms"]
 EQUATION_AT = (914400, 2743200, 4572000, 914400)        # left, top, width, height in EMU: 1" in, 3" down, 5" x 1"
 EQUATION_ID = 90
 CARD = (914400, 3291840, 5486400, 1554480, 2743200, 777240)   # the card group: left, top, width, height on the
@@ -411,6 +425,30 @@ def _brackets(inside: str, props: bool = True) -> str:
     return f"<m:d>{_props('d') if props else ''}<m:e>{inside}</m:e></m:d>"
 
 
+def _function(name: str, argument: str) -> str:
+    """A function applied to an argument (m:func); `name` is the function's name, which may carry a subscript."""
+    return f"<m:func>{_props('func')}<m:fName>{name}</m:fName><m:e>{argument}</m:e></m:func>"
+
+
+def _name_run(text: str) -> str:
+    """A function name as PowerPoint writes it: upright (m:sty p), not italic."""
+    return f'<m:r><m:rPr><m:sty m:val="p"/></m:rPr>{MATH_RUN}<m:t>{text}</m:t></m:r>'
+
+
+def _below(base: str, under: str) -> str:
+    return f"<m:limLow>{_props('limLow')}<m:e>{base}</m:e><m:lim>{under}</m:lim></m:limLow>"
+
+
+def _subscript(base: str, index: str) -> str:
+    return f"<m:sSub>{_props('sSub')}<m:e>{base}</m:e><m:sub>{index}</m:sub></m:sSub>"
+
+
+def _stack(top: str, bottom: str) -> str:
+    """A fraction with no bar (m:type noBar): in brackets, a binomial coefficient."""
+    return (f'<m:f><m:fPr><m:type m:val="noBar"/><m:ctrlPr>{MATH_RUN}</m:ctrlPr></m:fPr>'
+            f"<m:num>{top}</m:num><m:den>{bottom}</m:den></m:f>")
+
+
 def _equation(math: str, own_line: bool = True) -> str:
     """One equation inside a paragraph (a14:m): on its own line (m:oMathPara), or inline among words."""
     inner = f"<m:oMath>{math}</m:oMath>"
@@ -421,15 +459,19 @@ def _words(text: str) -> str:
     return f'<a:r><a:rPr lang="en-US"/><a:t>{escape(text)}</a:t></a:r>'
 
 
-def equation_box(paragraph: str, shape_id: int = EQUATION_ID, at: tuple[int, int, int, int] = EQUATION_AT) -> str:
+def equation_box(paragraph: str | list[str], shape_id: int = EQUATION_ID,
+                 at: tuple[int, int, int, int] = EQUATION_AT) -> str:
     """A text box the way PowerPoint saves one holding an equation: inside mc:AlternateContent, the text box in
     mc:Choice and a copy with the same id in mc:Fallback (a picture of the equation in real decks; empty here).
-    python-pptx, and so Docling, skips the whole element. `paragraph` is the inside of the box's one a:p."""
+    python-pptx, and so Docling, skips the whole element. `paragraph` is the inside of the box's a:p (or a list of
+    them, one a:p each)."""
     left, top, width, height = at
-    names = f'<p:cNvPr id="{shape_id}" name="{"Equation" if "<a14:m>" in paragraph else "TextBox"} {shape_id}"/>'
+    inside = [paragraph] if isinstance(paragraph, str) else paragraph
+    paragraphs = "".join(f"<a:p>{p}</a:p>" for p in inside)
+    names = f'<p:cNvPr id="{shape_id}" name="{"Equation" if "<a14:m>" in paragraphs else "TextBox"} {shape_id}"/>'
     return (f'<mc:AlternateContent {_NAMESPACES}><mc:Choice Requires="a14"><p:sp><p:nvSpPr>{names}'
             f'<p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{left}" y="{top}"/>'
-            f'<a:ext cx="{width}" cy="{height}"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p>{paragraph}</a:p>'
+            f'<a:ext cx="{width}" cy="{height}"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/>{paragraphs}'
             f'</p:txBody></p:sp></mc:Choice><mc:Fallback><p:sp><p:nvSpPr>{names}<p:cNvSpPr/><p:nvPr/>'
             f'</p:nvSpPr><p:spPr/></p:sp></mc:Fallback></mc:AlternateContent>')
 
@@ -487,10 +529,12 @@ def add_equations(deck: Deck) -> list[Slide]:
     7 math_italic: 𝑇(𝑛)=𝑎𝑇(𝑛/𝑏)+𝛩(𝑛), the n/b as a fraction: Docling writes "\\mathit{T" for 𝑇, never closed.
     8 in_group: a text box above and one below a formula card (a group: rectangle and equation box) holding a
       case split, 𝑇(𝑛) = {1 if 𝑛=1; 2𝑇(𝑛/2)+𝑛 if 𝑛>1}, as on a real deck's slide.
+    9 converter_forms: one box, two equations Docling's converter writes wrong: a limit with an arrow over a
+      logarithm with a base, lim_(𝑛→∞) log₂ 𝑛, and a binomial coefficient, (𝑛 𝑘) as a bar-less fraction in brackets.
     """
     texts = TEXTS["equations"]
     alone = add_equation_box(deck)
-    words, between, hidden, no_props, hidden_box, math_italic, in_group = (
+    words, between, hidden, no_props, hidden_box, math_italic, in_group, forms = (
         _slide(deck, "title_only", title) for title in texts["titles"][1:])
     _append(words.shapes, equation_box(_words(texts["lead"] + " ") + _equation(_math_run(italic("c")), own_line=False)
                                 + _words(" " + texts["tail"])))
@@ -511,7 +555,50 @@ def add_equations(deck: Deck) -> list[Slide]:
     _card(in_group, _equation(_math_run(italic("T")) + _brackets(_math_run(italic("n"))) + _math_run("=")
                               + _cases([("1", italic("n=1")), ("2" + italic("T(n/2)+n"), italic("n>1"))])))
     _textbox(in_group.shapes, texts["card_below"], left=1.0, top=5.6)
-    return [alone, words, between, hidden, no_props, hidden_box, math_italic, in_group]
+    limit = _function(_below(_name_run("lim"), _math_run(italic("n") + "→∞")),
+                      _function(_subscript(_name_run("log"), _math_run("2")), _math_run(italic("n"))))
+    binomial = _brackets(_stack(_math_run(italic("n")), _math_run(italic("k"))))
+    _append(forms.shapes, equation_box([_equation(limit), _equation(binomial)]))
+    return [alone, words, between, hidden, no_props, hidden_box, math_italic, in_group, forms]
+
+
+# ================================================================ cards: empty shapes behind wider text boxes
+
+def _card_shape(slide: Slide, left: float, top: float, width: float, height: float, outline: str = "roundRect"):
+    """An empty shape, as generated decks draw a card behind its text boxes; `outline` sets its preset geometry."""
+    shape = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(left), Inches(top), Inches(width),
+                                   Inches(height))
+    shape._element.find(f"{qn('p:spPr')}/{qn('a:prstGeom')}").set("prst", outline)
+    return shape
+
+
+def add_cards(deck: Deck) -> list[Slide]:
+    """Three titled slides of cards whose text boxes are wider than the card they sit in (as generated decks draw
+    them), so a box reaches into the next card and no empty band runs between the boxes.
+
+    1: three cards side by side, each a title over its words; the left card's boxes stand a little lower, and a
+       diagonal line is drawn over the left card's title (a line shape is never a card).
+    2: four cards in a grid, each a label over a caption; the captions reach into the card to their right.
+    3: one panel behind the whole slide, holding two columns of boxes: a background, which changes nothing.
+    """
+    texts = TEXTS["cards"]
+    three, grid, panel = (_slide(deck, "title_only", title) for title in texts["titles"])
+    for i in range(3):
+        left, drop = 0.4 + 3.1 * i, 0.15 if i == 0 else 0.0
+        _card_shape(three, left, 2.0, 2.8, 2.0)
+        _textbox(three.shapes, texts["card_titles"][i], left + 0.2, 2.25 + drop, width=3.2, height=0.4)
+        _textbox(three.shapes, texts["card_bodies"][i], left + 0.2, 2.9 + drop, width=3.0, height=0.6)
+    _card_shape(three, 0.5, 2.15, 2.5, 0.8, outline="line")
+    for i in range(4):
+        left, top, lift = 0.4 + 4.6 * (i % 2), 2.0 + 2.2 * (i // 2), 0.08 if i % 2 else 0.0
+        _card_shape(grid, left, top, 4.4, 1.8)
+        _textbox(grid.shapes, texts["grid_labels"][i], left + 0.3, top + 0.2 - lift, width=3.6, height=0.5)
+        _textbox(grid.shapes, texts["grid_captions"][i], left + 0.3, top + 0.9 - lift, width=4.0 if i % 2 else 4.9,
+                 height=0.5)
+    _card_shape(panel, 0.4, 1.8, 9.2, 4.6)
+    for i, line in enumerate(texts["panel"]):
+        _textbox(panel.shapes, line, 0.8 + 4.6 * (i // 2), 2.2 + 1.2 * (i % 2), width=3.8, height=0.5)
+    return [three, grid, panel]
 
 
 def add_logo(slide: Slide) -> Picture:
@@ -600,6 +687,7 @@ BUILDERS: dict[str, Callable[[], Deck]] = {
     "text_box_titles": _single(add_text_box_titles),
     "slide_layout": _single(add_slide_layout),
     "equations": _single(add_equations),
+    "cards": _single(add_cards),
 }
 
 

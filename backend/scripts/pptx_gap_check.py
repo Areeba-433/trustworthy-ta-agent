@@ -130,13 +130,24 @@ def equations_check(blocks: list) -> str:
     latex = [b.extra["latex"] for b in formulas if "latex" in b.extra]
     inline = [x for b in blocks if b.kind == "paragraph" for x in b.extra.get("inline_latex", [])]
     groups = [re.sub(r"\\[{}]", "", x) for x in latex + inline]
-    broken = sum("\\mathit" in x or x.count("{") != x.count("}") for x in groups)
+    broken = sum("\\mathit" in x or x.count("{") != x.count("}") or "genfrac" in x or "\\text{" in x for x in groups)
     middle = {case: [b.kind for b in blocks if b.loc.slide == EQUATION_SLIDES.index(case) + 1 and b.kind != "heading"]
               for case in ("between", "in_group")}
-    return (f"formulas {len(formulas)}/6, latex {len(latex)}/5, inline latex {len(inline)}/1, "
+    return (f"formulas {len(formulas)}/8, latex {len(latex)}/7, inline latex {len(inline)}/1, "
             f"hidden box words {found([TEXTS['equations']['hidden_box']], blocks)}/1, "
             f"between boxes {yes(middle['between'] == ['paragraph', 'formula', 'paragraph'])}, "
             f"in card {yes(middle['in_group'] == ['paragraph', 'formula', 'paragraph'])}, broken latex {broken}")
+
+
+def cards_check(blocks: list) -> str:
+    """The cards deck: each card read whole though its text boxes reach into the next card (slides 1-2), and a
+    panel behind the whole slide changing nothing (slide 3)."""
+    texts = TEXTS["cards"]
+    on = {s: [b.text for b in blocks if b.loc.slide == s and b.kind != "heading"] for s in (1, 2, 3)}
+    three = [t for pair in zip(texts["card_titles"], texts["card_bodies"]) for t in pair]
+    grid = [t for pair in zip(texts["grid_labels"], texts["grid_captions"]) for t in pair]
+    whole = (on[1] == three) + (on[2] == grid)
+    return f"cards read whole {whole}/2, panel unchanged {yes(on[3] == texts['panel'])}"
 
 
 def order_kept(blocks: list) -> bool:
@@ -168,6 +179,7 @@ CHECKS: dict[str, Callable[[list, Any, int], str]] = {
                                        f"under own title {yes(under_own_title(b))}",
     "slide_layout": lambda b, c, s: layout_check(b),
     "equations": lambda b, c, s: equations_check(b),
+    "cards": lambda b, c, s: cards_check(b),
 }
 
 

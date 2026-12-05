@@ -14,7 +14,8 @@ from app.ingestion.loaders.pptx import Extraction, extract, load
 from tests.ingestion.pptx_fixtures import TEXTS, write_deck
 
 LAYOUT = TEXTS["layout"]
-DECKS = ["slide_layout", "picture_only", "chart"]
+CARDS = TEXTS["cards"]
+DECKS = ["slide_layout", "picture_only", "chart", "cards"]
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +50,32 @@ def test_each_half_reads_its_label_then_its_own_boxes(extracted):
     left, right = LAYOUT["halves"]
     assert _texts(extracted["slide_layout"], 2) == [left, *LAYOUT["pairs"][:2], right, *LAYOUT["pairs"][2:],
                                                     LAYOUT["columns_note"]]
+
+
+def test_each_card_drawn_behind_wider_text_boxes_is_read_whole(extracted):
+    """The boxes reach into the next card, and the left card's stand lower: rows would read all titles first."""
+    pairs = zip(CARDS["card_titles"], CARDS["card_bodies"])
+    assert _texts(extracted["cards"], 1) == [text for pair in pairs for text in pair]
+
+
+def test_a_grid_of_cards_is_read_card_by_card_row_by_row(extracted):
+    pairs = zip(CARDS["grid_labels"], CARDS["grid_captions"])
+    assert _texts(extracted["cards"], 2) == [text for pair in pairs for text in pair]
+
+
+def test_a_panel_behind_the_whole_slide_changes_nothing(extracted):
+    assert _texts(extracted["cards"], 3) == CARDS["panel"]
+
+
+SLIDE_SIZE = (9144000.0, 6858000.0)                     # 10" x 7.5" in EMU
+
+
+def test_a_box_belongs_to_the_smallest_card_holding_most_of_it():
+    panel, card = (0.0, 0.0, 8e6, 6e6), (1e6, 1e6, 4e6, 3e6)
+    assert layout.card_of((1.2e6, 1.2e6, 4.5e6, 1.6e6), [panel, card], SLIDE_SIZE) == card    # 85% inside the card
+    assert layout.card_of((1.2e6, 1.2e6, 6e6, 1.6e6), [panel, card], SLIDE_SIZE) is None      # 58%: in no card
+    assert layout.card_of((1.2e6, 1.2e6, 3e6, 1.6e6), [card, (1.1e6, 1.1e6, 1.3e6, 1.3e6)], SLIDE_SIZE) == card
+    # a panel with a card inside is no card itself; a shape under 5% of the slide is a badge, not a card
 
 
 def test_each_card_reads_its_case_then_its_value(extracted):
