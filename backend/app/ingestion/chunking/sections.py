@@ -19,6 +19,13 @@ picture. Which side a figure belongs to differs from document to document (and i
 With name_pieces=True (PDF), the later pieces of a listing cut in pieces start with a line naming the listing,
 "// shapes.cpp (continued)", taken from the listing's own first line, so a piece from the middle still says which
 program it is part of. A listing whose first line names no file gets no such line.
+With join_listings=True (PDF), a code listing that page breaks cut is chunked as one listing: a code block that
+comes right after a code block of its section and starts on the next page goes on with it, unless it starts with a
+comment naming its file ("// parts.cpp"; in the OOP book that held for 278 of 279 page breaks), or belongs to another
+figure. Its parts are joined line to line, so a listing up to the limit stays whole and a longer one is cut between
+lines like any long block; but each part stays a block, on its own page, so each piece of the listing cites the pages
+of its own lines, not the whole listing's (the OOP book's landlord.cpp runs over pages 857 to 867, and each of its 13
+chunks cited all eleven).
 Headings add no text: the heading path already travels with every chunk and is embedded with it. A file with
 nothing but headings (an outline, a list of topics) would then get no chunk at all, and its upload would fail: there
 the headings are the content, so they become one chunk, a heading per line, under the file's title.
@@ -30,7 +37,7 @@ from collections.abc import Callable, Hashable, Iterator
 from app.ingestion.chunking.base import Draft, TokenCounter, merge_locations
 from app.ingestion.chunking.split import split_to_fit
 from app.ingestion.chunking.tokens import count_tokens
-from app.ingestion.contract import MAX_CHUNK_TOKENS, Block, ParsedDocument
+from app.ingestion.contract import MAX_CHUNK_TOKENS, Block, Location, ParsedDocument
 
 TARGET_TOKENS = 384         # starting values from the plan; the evaluation questions decide whether they move
 MIN_TOKENS = 64
@@ -51,7 +58,7 @@ def by_slide(block: Block) -> Hashable:
 def chunk_sections(doc: ParsedDocument, *, section_key: Callable[[Block], Hashable] = by_heading_path,
                    target: int = TARGET_TOKENS, minimum: int = MIN_TOKENS,
                    count: TokenCounter = count_tokens, join_intros: bool = False, share_figures: bool = False,
-                   name_pieces: bool = False) -> list[Draft]:
+                   name_pieces: bool = False, join_listings: bool = False) -> list[Draft]:
     if doc.quality.status == "failed":
         raise ValueError("a failed document has no blocks to chunk")
     sections = list(_sections(doc.blocks, section_key))
@@ -59,7 +66,8 @@ def chunk_sections(doc: ParsedDocument, *, section_key: Callable[[Block], Hashab
         sections = _join_intros(sections, minimum, count)
     drafts: list[Draft] = []
     for section in sections:
-        pieces = [(block, part) for block in section for part in _fit(block, target, count, name_pieces)]
+        units = _listings(section) if join_listings else [[block] for block in section]
+        pieces = [piece for unit in units for piece in _fit(unit, target, count, name_pieces)]
         section_drafts = _pack(pieces, target, count)
         if join_intros:
             _join_small_leads(section_drafts, minimum, count)
@@ -120,12 +128,85 @@ def _goes_on(path: list[str], parent: list[str]) -> bool:
     return len(path) > len(parent) and path[:len(parent)] == parent
 
 
-def _fit(block: Block, target: int, count: TokenCounter, name_pieces: bool = False) -> list[str]:
-    if count(block.text) <= MAX_CHUNK_TOKENS:
-        return [block.text]                       # up to the limit, a block stays whole
-    parts = split_to_fit(block.text, block.kind, target, count)
-    label = _continued(block.text) if name_pieces and block.kind == "code" else None
-    return parts[:1] + [f"{label}\n{part}" for part in parts[1:]] if label else parts
+# a piece of a chunk: the blocks it holds text of, its text, and where it stands
+_Piece = tuple[list[Block], str, Location]
+
+
+def _listings(section: list[Block]) -> list[list[Block]]:
+    """The section's blocks in units: the parts of a listing that page breaks cut make one, any other block its own."""
+    units: list[list[Block]] = []
+    for block in section:
+        if units and _continues_listing(units[-1][-1], block):
+            units[-1].append(block)
+        else:
+            units.append([block])
+    return units
+
+
+def _continues_listing(before: Block, block: Block) -> bool:
+    """`block` goes on with the listing `before` ends: code right after it, in its section, on the next page."""
+    end = before.loc.page_end or before.loc.page
+    return (before.kind == block.kind == "code" and block.seq == before.seq + 1 and end is not None
+            and block.loc.page == end + 1 and before.heading_path == block.heading_path
+            and before.figure_id == block.figure_id and not _FILE_COMMENT.match(block.text.lstrip()))
+
+
+def _fit(unit: list[Block], target: int, count: TokenCounter, name_pieces: bool = False) -> list[_Piece]:
+    """The unit (a block, or the parts of a listing) in pieces of at most the limit, each with the blocks whose
+    lines it holds and their place."""
+    text = "\n".join(block.text for block in unit)
+    if count(text) <= MAX_CHUNK_TOKENS:
+        return [(unit, text, _place(unit))]       # up to the limit, a block or a listing stays whole
+    parts = split_to_fit(text, unit[0].kind, target, count)
+    holders = _holders(unit, parts) if len(unit) > 1 else [unit] * len(parts)
+    label = _continued(text) if name_pieces and unit[0].kind == "code" else None
+    texts = parts[:1] + [f"{label}\n{part}" for part in parts[1:]] if label else parts
+    return [(held, piece, _place(held)) for held, piece in zip(holders, texts)]
+
+
+def _place(blocks: list[Block]) -> Location:
+    return blocks[0].loc if len(blocks) == 1 else merge_locations([b.loc for b in blocks])
+
+
+def _holders(unit: list[Block], parts: list[str]) -> list[list[Block]]:
+    """For each part of the unit's joined text, the blocks whose lines it holds. A block of blank lines only (no
+    part holds a line of it) goes with the part before it."""
+    starts, line = [], 0
+    for block in unit:                            # the first line of each block in the joined text
+        starts.append(line)
+        line += block.text.count("\n") + 1
+    holders: list[list[Block]] = []
+    for first, last in _line_ranges("\n".join(b.text for b in unit), parts):
+        holders.append([block for block, start, end in zip(unit, starts, starts[1:] + [line])
+                        if start <= last and end > first])
+    for n, block in enumerate(unit):
+        if not any(block in held for held in holders):
+            before = [held for held in holders if held and unit.index(held[0]) <= n]
+            (before[-1] if before else holders[0]).append(block)
+    return [sorted(held, key=unit.index) for held in holders]
+
+
+def _line_ranges(text: str, parts: list[str]) -> list[tuple[int, int]]:
+    """The (first, last) line of `text`, counted from 0, that each part holds. split_to_fit() keeps the lines in
+    order and only drops blank ones, so the lines are walked once, side by side with the parts, as the code chunker
+    walks them; a line's text is never searched for ("   }" is on many lines). A line longer than the limit may be
+    cut, and then the next part goes on in it."""
+    source = text.split("\n")
+    i = 0                                         # the next line of `text` to match
+    ranges: list[tuple[int, int]] = []
+    for part in parts:
+        first = last = None
+        for piece_line in (line for line in part.split("\n") if line.strip()):
+            while i < len(source) - 1 and not source[i].strip():
+                i += 1                            # a blank line the split dropped
+            j = min(i, len(source) - 1)
+            first = j if first is None else first
+            last = j
+            whole = piece_line == source[j] or source[j].rstrip().endswith(piece_line.rstrip())
+            i = j + 1 if whole else j
+        here = min(i, len(source) - 1)
+        ranges.append((here, here) if first is None or last is None else (first, last))
+    return ranges
 
 
 def _continued(listing: str) -> str | None:
@@ -138,28 +219,28 @@ def _continued(listing: str) -> str | None:
     return f"/* {name} (continued) */" if marker == "/*" else f"{marker} {name} (continued)"
 
 
-def _pack(pieces: list[tuple[Block, str]], target: int, count: TokenCounter) -> list[Draft]:
+def _pack(pieces: list[_Piece], target: int, count: TokenCounter) -> list[Draft]:
     drafts: list[Draft] = []
-    current: list[tuple[Block, str]] = []
+    current: list[_Piece] = []
     size = 0
-    for block, text in pieces:
-        tokens = count(text)
+    for piece in pieces:
+        tokens = count(piece[1])
         if current and size + _JOIN_ALLOWANCE + tokens > target:
             drafts.append(_draft(current))
             current, size = [], 0
         size += tokens + (_JOIN_ALLOWANCE if current else 0)
-        current.append((block, text))
+        current.append(piece)
     if current:
         drafts.append(_draft(current))
     return drafts
 
 
-def _draft(pieces: list[tuple[Block, str]]) -> Draft:
-    blocks = [block for block, _ in pieces]
+def _draft(pieces: list[_Piece]) -> Draft:
+    blocks = [block for held, _, _ in pieces for block in held]
     return Draft(
-        text=SEPARATOR.join(text for _, text in pieces),
+        text=SEPARATOR.join(text for _, text, _ in pieces),
         heading_path=list(blocks[0].heading_path),
-        loc=merge_locations([b.loc for b in blocks]),
+        loc=merge_locations([loc for _, _, loc in pieces]),
         kinds=list(dict.fromkeys(b.kind for b in blocks)),        # in order, without repeats
         block_seqs=list(dict.fromkeys(b.seq for b in blocks)),
         figure_ids=list(dict.fromkeys(b.figure_id for b in blocks if b.figure_id)),

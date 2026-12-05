@@ -1,15 +1,13 @@
-"""A book's structure: heading levels from heading sizes, chapter names from bookmarks, bullet points Docling took for
-headings, and code listings that a page break cut in two."""
+"""A book's structure: heading levels from heading sizes, chapter names from bookmarks, and bullet points Docling took
+for headings."""
 from docling_core.types.doc import BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, ProvenanceItem, Size
 
-from app.ingestion.contract import Block, Location
 from app.ingestion.converter import Conversion
 from app.ingestion.dispatcher import ingest_file
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.loaders import pdf
-from app.ingestion.pdf_structure import (false_headings, join_page_listings, list_headings, name_chapters,
-                                        title_page_heading,
-                                        set_heading_levels)
+from app.ingestion.pdf_structure import (false_headings, list_headings, name_chapters, set_heading_levels,
+                                        title_page_heading)
 from conftest import write_pdf
 
 
@@ -254,35 +252,6 @@ def test_a_first_heading_that_shares_its_level_or_its_page_stays():
     assert title_page_heading(chapters) == 0 and title_page_heading(lecture) == 0
 
 
-# ======================================================================== listings cut by a page break
-
-def _block(seq: int, kind: str, text: str, page: int, path: str = "Arrays") -> Block:
-    return Block(seq=seq, kind=kind, text=text, heading_path=["Book", path], loc=Location(page=page),
-                 extra={"ref": f"#/texts/{seq}"})
-
-
-def test_a_listing_cut_by_page_breaks_becomes_one_block():
-    blocks = [_block(0, "paragraph", "Here's the listing:", 5),
-              _block(1, "code", "// sales.cpp\nint main()\n   {", 5),
-              _block(2, "code", "   float sales[SIZE];", 6),
-              _block(3, "code", "   return 0;\n   }", 7),
-              _block(4, "paragraph", "The output:", 7)]
-    joined = join_page_listings(blocks)
-    assert [(b.seq, b.kind) for b in joined] == [(0, "paragraph"), (1, "code"), (2, "paragraph")]
-    assert joined[1].text == "// sales.cpp\nint main()\n   {\n   float sales[SIZE];\n   return 0;\n   }"
-    assert (joined[1].loc.page, joined[1].loc.page_end) == (5, 7)
-    assert joined[1].extra == {"ref": "#/texts/1", "joined": ["#/texts/2", "#/texts/3"]}
-
-
-def test_listings_are_not_joined_across_a_new_file_a_new_section_or_a_skipped_page():
-    blocks = [_block(0, "code", "int a;", 5),
-              _block(1, "code", "//fileA.cpp\nint gloVar;", 6),           # a new file: book page 670
-              _block(2, "code", "int b;", 7, path="Strings"),               # a new section
-              _block(3, "code", "int c;", 9, path="Strings"),               # not the next page
-              _block(4, "code", "int d;", 9, path="Strings")]               # the same page: two listings
-    assert join_page_listings(blocks) == blocks
-
-
 # ======================================================================== the loader
 
 def test_the_pdf_loader_builds_the_book_s_structure(tmp_path, monkeypatch, data_dir):
@@ -296,5 +265,5 @@ def test_the_pdf_loader_builds_the_book_s_structure(tmp_path, monkeypatch, data_
     monkeypatch.setattr(pdf, "convert", lambda *args, **kwargs: Conversion(doc))
     parsed = ingest_file(path, "r1", "c1")
     assert parsed.blocks[-1].heading_path == [parsed.title, "Chapter 9: Inheritance"]
-    assert {"list_headings", "false_headings", "heading_levels", "chapters", "page_listings"} <= set(
-        parsed.quality.seconds_taken)
+    assert {"list_headings", "false_headings", "heading_levels", "chapters"} <= set(parsed.quality.seconds_taken)
+    assert "page_listings" not in parsed.quality.seconds_taken      # the PDF chunker joins listings now

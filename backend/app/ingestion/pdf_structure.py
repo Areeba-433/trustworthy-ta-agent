@@ -1,4 +1,4 @@
-"""A book's structure: which heading sits under which, chapter names, and code listings cut by a page break.
+"""A book's structure: which heading sits under which, chapter names, and headings that are no headings.
 
 Docling gives every heading of a PDF the same level, so to_blocks() put all sections side by side under the book's
 title: "Derived Class Constructors" was not under "Inheritance", and no chunk's heading path said which chapter it
@@ -13,24 +13,21 @@ came from. A book shows its structure in two ways that Docling does not use:
 
 Smaller fixes: list_headings() turns the "headings" that are really bullet points (book page 43) into list items;
 false_headings() gives listing captions, numbered exercise questions and lines of code that Docling took for headings
-back their own kind (81 in PF1.pdf); and join_page_listings() makes one block of a code listing that a page break cut
-in two (278 in the OOP book).
+back their own kind (81 in PF1.pdf).
 
-All but the last run on Docling's result before to_blocks(), which builds the heading paths from the levels;
-join_page_listings() runs on the blocks, after order_by_position().
+All run on Docling's result before to_blocks(), which builds the heading paths from the levels. A code listing that
+a page break cut stays a block per page; the PDF chunker joins it (join_listings in chunking/sections.py).
 """
 import logging
 import re
 import statistics
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
 from pathlib import Path
 
 import pypdfium2 as pdfium
 from docling_core.types.doc import ContentLayer, DocItemLabel, DoclingDocument, SectionHeaderItem, TextItem
 
-from app.ingestion.contract import Block
 from app.ingestion.pdf_code import _font_kinds, _Page
 from app.ingestion.pdf_headings import _found_lines
 
@@ -43,7 +40,6 @@ _COMMON_MIN = 3         # ... and at least this many headings
 _BULLET = re.compile(r"^[·•▪◦‣●○■□►]\s*(\S.*)$")
 _CHAPTER = re.compile(r"^(\d{1,3}|[A-Z])\s+(\S.*?)\s*$")            # a top-level bookmark: "9 Inheritance"
 _LABEL = re.compile(r"(?i)^(?:chapter|appendix)(?:\s+(\d{1,3}|[A-Z]))?$")   # "CHAPTER 9", printed on its first page
-_NEW_FILE = re.compile(r"^\s*(?://|#|/\*|--)\s*[\w.-]+\.\w{1,4}\b")   # "// parts.cpp": a listing starts with its name
 _LISTING = re.compile(r"(?i)^(?:listing|program)\s+[A-Z]?\d*(?:\.\d+)*\s*:")  # "Listing 3.4: variable.cpp"
 _QUESTION = re.compile(r"^\d{1,3}\.\s+(?:[a-z]|.*[?:]\s*$)")   # "3. Is the inner loop ... terminate?"
 _NAME = re.compile(r"[A-Za-z_]\w{0,29}")   # one name in the code font: a real heading ("deleteMin")
@@ -290,37 +286,3 @@ def _make_heading(doc: DoclingDocument, item: TextItem, name: str) -> None:
         return
     doc.insert_heading(sibling=item, text=name, orig=item.text, level=1, prov=item.prov[0].model_copy(), after=False)
     item.content_layer = ContentLayer.FURNITURE
-
-
-# ======================================================================== listings cut by a page break
-
-def join_page_listings(blocks: Sequence[Block]) -> list[Block]:
-    """The same blocks, with each code listing that a page break cut in two made one block again; seq numbered
-    again when anything was joined. The joined block keeps the first part's place and gets page_end, and
-    extra["joined"] lists Docling's ids of the parts added to it.
-
-    A code block that ends a page and one that starts the next page, in the same section, are one listing, unless
-    the second starts with a comment naming its file ("// parts.cpp"): in the OOP book that held for 278 of 279.
-    """
-    out: list[Block] = []
-    for block in blocks:
-        before = out[-1] if out else None
-        if before is not None and _continues(before, block):
-            out[-1] = before.model_copy(update={
-                "text": before.text + "\n" + block.text,
-                "loc": before.loc.model_copy(update={"page_end": block.loc.page_end or block.loc.page}),
-                "extra": {**before.extra, "joined": [*before.extra.get("joined", []), block.extra.get("ref")]},
-            })
-        else:
-            out.append(block)
-    if len(out) == len(blocks):
-        return list(blocks)
-    logger.info("%d code listings cut by a page break joined", len(blocks) - len(out))
-    return [block.model_copy(update={"seq": n}) for n, block in enumerate(out)]
-
-
-def _continues(before: Block, block: Block) -> bool:
-    end = before.loc.page_end or before.loc.page
-    return (before.kind == block.kind == "code" and end is not None and block.loc.page == end + 1
-            and before.heading_path == block.heading_path and before.figure_id == block.figure_id
-            and not _NEW_FILE.match(block.text))

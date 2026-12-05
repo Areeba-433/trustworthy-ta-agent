@@ -272,7 +272,7 @@ def remove_page_lines(blocks: Sequence[Block], doc: DoclingDocument, path: Path)
     L. Halterman" at the left and "Draft date: February 26, 2015" at the right (PF1.pdf, 635 of its 638 pages).
     Docling marks them as page furniture on most pages, but on PF1's other 97 it read them as a paragraph, or joined
     them to the last sentence above ("on most systems prints ©2015 Richard L. Halterman"). Between the two parts of
-    a listing that a page break cut, such a paragraph also kept join_page_listings() from joining them.
+    a listing that a page break cut, such a paragraph also kept the chunker from joining them.
 
     pdfium finds the lines: a piece of a line in the top or bottom 12% of the page whose text (numbers aside) is
     printed on at least 30% of the pages, at the same place and size. A section's running head ("3.2. VARIABLES AND
