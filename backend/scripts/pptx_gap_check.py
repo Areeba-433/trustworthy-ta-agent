@@ -10,6 +10,7 @@ during a run are shown by type only, because a message could quote a block.
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import tempfile
 from collections import Counter
@@ -123,15 +124,19 @@ def layout_check(blocks: list) -> str:
 
 def equations_check(blocks: list) -> str:
     """The equations deck: formula blocks and their LaTeX, the paragraph of words and an equation, the hidden text
-    box with no equation, the equation box between two text boxes, and LaTeX left broken by math-italic letters."""
+    box with no equation, the equation box between two text boxes and the one in a formula card (a group), and LaTeX
+    left broken by math-italic letters (an escaped brace, \\{, is a character, not a group)."""
     formulas = [b for b in blocks if b.kind == "formula"]
     latex = [b.extra["latex"] for b in formulas if "latex" in b.extra]
     inline = [x for b in blocks if b.kind == "paragraph" for x in b.extra.get("inline_latex", [])]
-    broken = sum("\\mathit" in x or x.count("{") != x.count("}") for x in latex + inline)
-    between = [b.kind for b in blocks if b.loc.slide == EQUATION_SLIDES.index("between") + 1 and b.kind != "heading"]
-    return (f"formulas {len(formulas)}/5, latex {len(latex)}/4, inline latex {len(inline)}/1, "
+    groups = [re.sub(r"\\[{}]", "", x) for x in latex + inline]
+    broken = sum("\\mathit" in x or x.count("{") != x.count("}") for x in groups)
+    middle = {case: [b.kind for b in blocks if b.loc.slide == EQUATION_SLIDES.index(case) + 1 and b.kind != "heading"]
+              for case in ("between", "in_group")}
+    return (f"formulas {len(formulas)}/6, latex {len(latex)}/5, inline latex {len(inline)}/1, "
             f"hidden box words {found([TEXTS['equations']['hidden_box']], blocks)}/1, "
-            f"between boxes {yes(between == ['paragraph', 'formula', 'paragraph'])}, broken latex {broken}")
+            f"between boxes {yes(middle['between'] == ['paragraph', 'formula', 'paragraph'])}, "
+            f"in card {yes(middle['in_group'] == ['paragraph', 'formula', 'paragraph'])}, broken latex {broken}")
 
 
 def order_kept(blocks: list) -> bool:

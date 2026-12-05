@@ -84,10 +84,11 @@ TEXTS = {                     # every string any deck contains; tests check none
     "equations": {
         "titles": ["Fixture equation alone", "Fixture words and an equation", "Fixture equation between boxes",
                    "Fixture equation on a hidden slide", "Fixture equation without properties",
-                   "Fixture hidden text box", "Fixture math italic letters"],
+                   "Fixture hidden text box", "Fixture math italic letters", "Fixture equation in a card"],
         "lead": "Fixture words before the equation", "tail": "fixture words after the equation",
         "above": "Fixture box above the equation", "below": "Fixture box below the equation",
         "hidden_box": "Fixture words in a hidden text box",
+        "card_above": "Fixture text above the card", "card_below": "Fixture text below the card",
     },
 }
 
@@ -364,9 +365,13 @@ def add_slide_layout(deck: Deck) -> list[Slide]:
 
 # ================================================================ equations (OMML), as PowerPoint saves them
 
-EQUATION_SLIDES = ["alone", "words", "between", "hidden_slide", "no_props", "hidden_box", "math_italic"]
+EQUATION_SLIDES = [
+    "alone", "words", "between", "hidden_slide", "no_props", "hidden_box", "math_italic", "in_group"]
 EQUATION_AT = (914400, 2743200, 4572000, 914400)        # left, top, width, height in EMU: 1" in, 3" down, 5" x 1"
 EQUATION_ID = 90
+CARD = (914400, 3291840, 5486400, 1554480, 2743200, 777240)   # the card group: left, top, width, height on the
+                                                    # slide (1", 3.6", 6" x 1.7") and its own width, height (scale 2)
+IN_CARD = (182880, 91440, 2286000, 548640)          # the equation box in the card's own units: 0.2", 0.1", 2.5" x 0.6"
 MATH_RUN = '<a:rPr lang="en-US" i="1"><a:latin typeface="Cambria Math"/></a:rPr>'     # a math run's look
 MATH_ITALIC = {**{chr(ord("A") + i): chr(0x1D434 + i) for i in range(26)},
                **{chr(ord("a") + i): chr(0x1D44E + i) for i in range(26)}, "h": "\u210e"}   # italic h is ℎ
@@ -432,20 +437,44 @@ def equation_box(paragraph: str, shape_id: int = EQUATION_ID, at: tuple[int, int
 EQUATION_BOX = equation_box(_equation(_fraction(_math_run("a+b"), _math_run("c"))))   # the guide's box: (a+b)/c
 
 
-def _append(slide: Slide, xml: str) -> None:
-    """A shape written as XML, added after the slide's other shapes."""
-    slide.shapes._spTree.insert_element_before(etree.fromstring(xml), "p:extLst")
+def _append(shapes, xml: str) -> None:
+    """A shape written as XML, added after the other shapes of a slide or a group."""
+    shapes._spTree.insert_element_before(etree.fromstring(xml), "p:extLst")
+
+
+def _cases(rows: list[tuple[str, str]]) -> str:
+    """A brace on the left of a two-column matrix (m:d holding m:m), as PowerPoint writes a case split."""
+    brace = f'<m:dPr><m:begChr m:val="{{"/><m:endChr m:val=""/><m:ctrlPr>{MATH_RUN}</m:ctrlPr></m:dPr>'
+    columns = ('<m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val="2"/><m:mcJc m:val="left"/></m:mcPr></m:mc></m:mcs>'
+               f'<m:ctrlPr>{MATH_RUN}</m:ctrlPr></m:mPr>')
+    body = "".join(f"<m:mr><m:e>{_math_run(value)}</m:e><m:e>{_math_run(case)}</m:e></m:mr>" for value, case in rows)
+    return f"<m:d>{brace}<m:e><m:m>{columns}{body}</m:m></m:e></m:d>"
+
+
+def _card(slide: Slide, paragraph: str) -> None:
+    """A group, as teachers draw a formula card: a rounded rectangle and an equation box, the group's own
+    coordinates at half the slide's scale, so a box inside it must be carried out through the group's transform."""
+    left, top, width, height, own_width, own_height = CARD
+    card = slide.shapes.add_group_shape()
+    card.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, 0, 0, own_width, own_height)
+    _append(card.shapes, equation_box(paragraph, at=IN_CARD))
+    xfrm = card._element.find(f"{qn('p:grpSpPr')}/{qn('a:xfrm')}")
+    for name, x, y in (("a:off", left, top), ("a:ext", width, height), ("a:chOff", 0, 0),
+                       ("a:chExt", own_width, own_height)):
+        element = xfrm.find(qn(name))
+        element.set("cx" if name.endswith("xt") else "x", str(x))
+        element.set("cy" if name.endswith("xt") else "y", str(y))
 
 
 def add_equation_box(deck: Deck) -> Slide:
     """A title and the guide's equation box: (a+b)/c alone in its paragraph, in plain letters."""
     slide = _slide(deck, "title_only", TEXTS["equations"]["titles"][0])
-    _append(slide, EQUATION_BOX)
+    _append(slide.shapes, EQUATION_BOX)
     return slide
 
 
 def add_equations(deck: Deck) -> list[Slide]:
-    """Seven titled slides whose equations sit in text boxes python-pptx and Docling never see (EQUATION_SLIDES).
+    """Eight titled slides whose equations sit in text boxes python-pptx and Docling never see (EQUATION_SLIDES).
 
     Letters are math-italic, as PowerPoint saves them, except on slide 1.
     1 alone: the guide's box, (a+b)/c, alone in its paragraph, in plain letters.
@@ -456,27 +485,33 @@ def add_equations(deck: Deck) -> list[Slide]:
     5 no_props: brackets without m:dPr, (𝑛+1): Docling's converter raises KeyError on them.
     6 hidden_box: a text box inside mc:AlternateContent with words and no equation.
     7 math_italic: 𝑇(𝑛)=𝑎𝑇(𝑛/𝑏)+𝛩(𝑛), the n/b as a fraction: Docling writes "\\mathit{T" for 𝑇, never closed.
+    8 in_group: a text box above and one below a formula card (a group: rectangle and equation box) holding a
+      case split, 𝑇(𝑛) = {1 if 𝑛=1; 2𝑇(𝑛/2)+𝑛 if 𝑛>1}, as on a real deck's slide.
     """
     texts = TEXTS["equations"]
     alone = add_equation_box(deck)
-    words, between, hidden, no_props, hidden_box, math_italic = (
+    words, between, hidden, no_props, hidden_box, math_italic, in_group = (
         _slide(deck, "title_only", title) for title in texts["titles"][1:])
-    _append(words, equation_box(_words(texts["lead"] + " ") + _equation(_math_run(italic("c")), own_line=False)
+    _append(words.shapes, equation_box(_words(texts["lead"] + " ") + _equation(_math_run(italic("c")), own_line=False)
                                 + _words(" " + texts["tail"])))
     _textbox(between.shapes, texts["above"], left=1.0, top=1.8)
-    _append(between, equation_box(_equation(_power(_math_run(italic("x")), _math_run("2")))))
+    _append(between.shapes, equation_box(_equation(_power(_math_run(italic("x")), _math_run("2")))))
     below = _textbox(between.shapes, texts["below"], left=1.0, top=4.5)
     below._element.nvSpPr.cNvPr.id = EQUATION_ID
-    _append(hidden, equation_box(_equation(_fraction(_math_run(italic("n")) + _brackets(_math_run(italic("n+1"))),
-                                                     _math_run("2")))))
+    _append(hidden.shapes, equation_box(_equation(
+        _fraction(_math_run(italic("n")) + _brackets(_math_run(italic("n+1"))), _math_run("2")))))
     hidden._element.set("show", "0")
-    _append(no_props, equation_box(_equation(_brackets(_math_run(italic("n+1")), props=False))))
-    _append(hidden_box, equation_box(_words(texts["hidden_box"])))
-    _append(math_italic, equation_box(_equation(
+    _append(no_props.shapes, equation_box(_equation(_brackets(_math_run(italic("n+1")), props=False))))
+    _append(hidden_box.shapes, equation_box(_words(texts["hidden_box"])))
+    _append(math_italic.shapes, equation_box(_equation(
         _math_run(italic("T")) + _brackets(_math_run(italic("n"))) + _math_run("=" + italic("aT"))
         + _brackets(_fraction(_math_run(italic("n")), _math_run(italic("b"))))
         + _math_run("+" + THETA) + _brackets(_math_run(italic("n"))))))
-    return [alone, words, between, hidden, no_props, hidden_box, math_italic]
+    _textbox(in_group.shapes, texts["card_above"], left=1.0, top=1.8)
+    _card(in_group, _equation(_math_run(italic("T")) + _brackets(_math_run(italic("n"))) + _math_run("=")
+                              + _cases([("1", italic("n=1")), ("2" + italic("T(n/2)+n"), italic("n>1"))])))
+    _textbox(in_group.shapes, texts["card_below"], left=1.0, top=5.6)
+    return [alone, words, between, hidden, no_props, hidden_box, math_italic, in_group]
 
 
 def add_logo(slide: Slide) -> Picture:

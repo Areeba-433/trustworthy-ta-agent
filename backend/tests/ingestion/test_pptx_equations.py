@@ -5,9 +5,11 @@ skip. The loader reads those paragraphs itself: an equation alone in its paragra
 team's plain notation with its LaTeX in extra["latex"]; a paragraph of words and equations stays a paragraph with its
 LaTeX in extra["inline_latex"]. Each block stands where its box stands on the slide. PowerPoint saves an equation's
 letters as math-italic characters (𝑇, 𝑛): they are made plain before Docling's converter, which writes "\\mathit{T"
-for them and never closes it. No test reaches Mathpix. Every deck is built in code; no real course file is used.
+for them and never closes it. A box inside a group (a formula card) is carried out to the slide through the group.
+No test reaches Mathpix. Every deck is built in code; no real course file is used.
 """
 import hashlib
+import re
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,6 +26,7 @@ SLIDE = {case: number for number, case in enumerate(EQUATION_SLIDES, start=1)}
 TITLES, TEXT = TEXTS["equations"]["titles"], TEXTS["equations"]
 LEFT, TOP, WIDTH, HEIGHT = EQUATION_AT
 BOX = [LEFT, TOP, LEFT + WIDTH, TOP + HEIGHT]           # extra["emu_box"]: left, top, right, bottom in EMU
+CARD_BOX = [1280160, 3474720, 5852160, 4572000]         # 1.4" in, 3.8" down, to 6.4" and 5": the card's units x 2
 LATEX_KEYS = {"latex", "inline_latex", "formula_from"}
 MATH_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 
@@ -51,7 +54,13 @@ def _math_italic(text: str) -> bool:
     return any(0x1D400 <= ord(c) <= 0x1D7FF for c in text)
 
 
-# ================================================================ the guide's tests 1 to 7, and 6b
+def _broken(latex: str) -> bool:
+    """Math-italic left in, or a brace never closed. \\{ and \\} are characters (a case split's brace), not groups."""
+    groups = re.sub(r"\\[{}]", "", latex)
+    return "\\mathit" in latex or groups.count("{") != groups.count("}") or _math_italic(latex)
+
+
+# ================================================================ the guide's tests 1 to 7, 6b, and a formula card
 
 def test_an_equation_alone_becomes_one_formula_block_with_its_latex(extraction):         # 1
     [formula] = _on(extraction, "alone", "formula")
@@ -74,13 +83,23 @@ def test_an_equation_box_is_read_where_it_stands_between_two_text_boxes(extracti
 
 
 def test_each_equation_box_has_the_box_of_its_own_xml_not_of_its_id(extraction):       # 3, the place it comes from
-    boxes = [b.extra.get("emu_box") for b in extraction.blocks if b.kind == "formula" or "inline_latex" in b.extra]
+    boxes = [b.extra.get("emu_box") for b in extraction.blocks
+             if (b.kind == "formula" or "inline_latex" in b.extra) and b.loc.slide != SLIDE["in_group"]]
     assert boxes == [BOX] * 6           # on slide 3 the text box below has the same id (90), 1.5" lower
+
+
+def test_an_equation_box_in_a_group_is_placed_through_the_group(extraction):           # a real deck's formula card
+    assert [(b.kind, b.text) for b in _on(extraction, "in_group") if b.kind != "formula"] == [
+        ("heading", TITLES[7]), ("paragraph", TEXT["card_above"]), ("paragraph", TEXT["card_below"])]
+    assert [b.kind for b in _on(extraction, "in_group")] == ["heading", "paragraph", "formula", "paragraph"]
+    [formula] = _on(extraction, "in_group", "formula")
+    assert formula.extra["emu_box"] == CARD_BOX and formula.extra["formula_from"] == "omml"
 
 
 def test_the_audit_counts_every_equation_box_as_extracted(extraction):                 # 4
     assert [e.bucket for e in extraction.coverage if e.slide == SLIDE["alone"]] == ["extracted", "extracted"]
-    assert Counter(e.bucket for e in extraction.coverage) == Counter({"extracted": 16})   # 7 titles, 2 + 7 boxes
+    assert Counter(e.bucket for e in extraction.coverage) == Counter({"extracted": 20, "skipped:empty": 1})
+    # 8 titles, 4 text boxes, 8 boxes inside mc:AlternateContent; the card's rectangle holds no text
 
 
 def test_an_equation_on_a_hidden_slide_is_kept_and_marked_hidden(extraction):          # 5
@@ -115,8 +134,7 @@ def test_math_italic_letters_are_plain_in_the_text_and_the_latex(extraction):   
     [formula] = _on(extraction, "math_italic", "formula")
     latex = formula.extra["latex"]
     assert formula.text == "T(n) = aT(n/b) + Θ(n)"
-    assert "\\mathit" not in latex and latex.count("{") == latex.count("}")
-    assert "\\frac{n}{b}" in latex and "\\Theta" in latex
+    assert not _broken(latex) and "\\frac{n}{b}" in latex and "\\Theta" in latex
 
 
 # ================================================================ the whole deck
@@ -124,11 +142,11 @@ def test_math_italic_letters_are_plain_in_the_text_and_the_latex(extraction):   
 def test_no_text_or_latex_keeps_a_math_italic_letter_or_an_open_brace(extraction):
     latex = [b.extra["latex"] for b in extraction.blocks if "latex" in b.extra]
     latex += [x for b in extraction.blocks for x in b.extra.get("inline_latex", [])]
-    assert len(latex) == 5                                           # 4 formulas and 1 inline equation
-    assert [x for x in latex if "\\mathit" in x or x.count("{") != x.count("}") or _math_italic(x)] == []
+    assert len(latex) == 6                                           # 5 formulas and 1 inline equation
+    assert [x for x in latex if _broken(x)] == []
     assert [b.seq for b in extraction.blocks if _math_italic(b.text)] == []
 
 
 def test_the_equations_deck_in_numbers(extraction):
-    assert Counter(b.kind for b in extraction.blocks) == Counter({"heading": 7, "formula": 5, "paragraph": 4})
+    assert Counter(b.kind for b in extraction.blocks) == Counter({"heading": 8, "formula": 6, "paragraph": 6})
     assert [b.seq for b in extraction.blocks] == list(range(len(extraction.blocks)))

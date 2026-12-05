@@ -30,7 +30,7 @@ EXPECTED: dict[str, Census] = {
                          tables=1, charts=1, notes=1, hidden=1),
     "text_box_titles": Census(slides=2, textboxes=7),
     "slide_layout": Census(slides=6, autoshapes=24, textboxes=40),
-    "equations": Census(slides=7, textboxes=2, hidden=1),    # python-pptx never sees the 7 equation boxes
+    "equations": Census(slides=8, autoshapes=1, textboxes=4, groups=1, hidden=1),   # not the 8 hidden boxes
 }
 
 
