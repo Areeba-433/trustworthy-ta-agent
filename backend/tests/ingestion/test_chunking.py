@@ -178,7 +178,7 @@ def test_the_pdf_chunker_joins_introductions(word_tokens):
     from app.ingestion.chunking.chunkers import pdf
     chunked = pdf.chunk(_doc({"text": "About the chapter.", "path": ["Inheritance"]},
                              {"text": _text(100), "path": ["Inheritance", "Base Class"]}))
-    assert chunked.chunker == "pdf-sections/3"
+    assert chunked.chunker == "pdf-sections/4"
     assert [(c.block_seqs, c.heading_path) for c in chunked.chunks] == [([0, 1], [T, "Inheritance", "Base Class"])]
 
 
@@ -414,3 +414,64 @@ def test_the_pdf_chunker_shares_figures_and_names_pieces(word_tokens):
     assert [c.figure_ids for c in chunked.chunks] == [["r1:fig14"], ["r1:fig14"]]
     chunked = pdf.chunk(_doc({"kind": "code", "text": _listing("// shapes.cpp")}))
     assert chunked.chunks[1].text.startswith("// shapes.cpp (continued)\n")
+
+
+# ================================================================ join_listings: a listing that page breaks cut (PDF)
+
+def _parts(*specs: tuple[str, int], path: str = "Arrays") -> list[dict[str, Any]]:
+    """Code blocks of one section from (text, page)."""
+    return [{"kind": "code", "text": text, "path": [path], "loc": {"page": page}} for text, page in specs]
+
+
+def _lines(first: int, n: int) -> str:
+    """n lines of 16 words each, numbered from `first`: 24 of them fill a piece of 384 tokens."""
+    return "\n".join(f"   x{i} = x{i} + y * z + w - v / u;   // line {i}" for i in range(first, first + n))
+
+
+def test_a_listing_cut_by_page_breaks_is_one_piece_when_it_fits():
+    """The OOP book: 278 listings run on over a page; joined line to line, a listing up to the limit stays whole."""
+    doc = _doc({"text": "Here's the listing:", "path": ["Arrays"], "loc": {"page": 5}},
+               *_parts(("// sales.cpp\nint main()\n   {", 5), ("   float sales[SIZE];", 6), ("   return 0;\n   }", 7)),
+               {"text": "The output:", "path": ["Arrays"], "loc": {"page": 7}})
+    drafts = _chunk(doc, join_listings=True)
+    assert [d.text for d in drafts] == ["Here's the listing:\n\n// sales.cpp\nint main()\n   {\n   float sales[SIZE];"
+                                        "\n   return 0;\n   }\n\nThe output:"]
+    assert drafts[0].block_seqs == [0, 1, 2, 3, 4] and (drafts[0].loc.page, drafts[0].loc.page_end) == (5, 7)
+
+
+def test_each_piece_of_a_long_cut_listing_cites_the_pages_of_its_own_lines():
+    """The OOP book's landlord.cpp runs over pages 857 to 867; each of its 13 chunks cited all eleven pages."""
+    doc = _doc(*_parts((_lines(0, 40), 10), (_lines(40, 40), 11), (_lines(80, 20), 12)))
+    drafts = _chunk(doc, join_listings=True)
+    assert [(d.loc.page, d.loc.page_end, d.block_seqs) for d in drafts] == [   # lines 0-23, 24-47, ... 96-99
+        (10, None, [0]), (10, 11, [0, 1]), (11, None, [1]), (11, 12, [1, 2]), (12, None, [2])]
+    assert "\n".join(d.text for d in drafts) == _lines(0, 100)          # cut as one listing, between lines
+    assert {d.loc.page_end for d in _chunk(doc)} == {None}              # without the option: pieces per block
+
+
+def test_a_listing_s_later_pieces_are_still_named_after_its_first_line():
+    doc = _doc(*_parts(("// big.cpp\n" + _lines(0, 40), 3), (_lines(40, 40), 4)))
+    drafts = _chunk(doc, join_listings=True, name_pieces=True)
+    assert all(d.text.startswith("// big.cpp (continued)\n") for d in drafts[1:])
+    assert [(d.loc.page, d.loc.page_end) for d in drafts] == [(3, None), (3, 4), (4, None), (4, None)]
+
+
+def test_code_on_the_next_page_is_another_listing_after_a_new_file_a_new_section_a_skipped_page_or_text():
+    def joined(*blocks: dict[str, Any]) -> list[str]:
+        return [d.text for d in _chunk(_doc(*blocks), join_listings=True)]
+    assert joined(*_parts(("int a;", 5), ("//fileA.cpp\nint gloVar;", 6))) == ["int a;\n\n//fileA.cpp\nint gloVar;"]
+    assert joined(*_parts(("int a;", 5)), *_parts(("int b;", 6), path="Strings")) == ["int a;", "int b;"]
+    assert joined(*_parts(("int c;", 7), ("int d;", 9), ("int e;", 9))) == ["int c;\n\nint d;\n\nint e;"]
+    assert joined(*_parts(("int f;", 3)), {"text": "Then:", "path": ["Arrays"], "loc": {"page": 3}},
+                  *_parts(("int g;", 4))) == ["int f;\n\nThen:\n\nint g;"]
+
+
+def test_without_join_listings_parts_are_packed_as_blocks():
+    """DOCX, PPTX and text files have no page breaks to join across: the option is the PDF chunker's."""
+    assert [d.text for d in _chunk(_doc(*_parts(("int a;", 5), ("int b;", 6))))] == ["int a;\n\nint b;"]
+
+
+def test_the_pdf_chunker_joins_cut_listings(word_tokens):
+    from app.ingestion.chunking.chunkers import pdf
+    chunked = pdf.chunk(_doc(*_parts(("int main()\n   {", 5), ("   return 0;\n   }", 6))))
+    assert [(c.text, c.block_seqs) for c in chunked.chunks] == [("int main()\n   {\n   return 0;\n   }", [0, 1])]

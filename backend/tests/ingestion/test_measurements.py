@@ -125,7 +125,7 @@ def test_a_good_file_has_a_row_per_stage_and_the_second_run_reads_docling_s_cach
     docling = [[r for r in run if r["parent_stage"] == "load" and r["from_cache"]][0] for run in runs]
     assert [d["from_cache"] for d in docling] == ["no", "yes"]
     chunk = [r for r in runs[0] if r["stage"] == "chunk"][0]
-    assert chunk["tool"] == "pdf-sections/3" and json.loads(chunk["counts"])["chunks"] == 1
+    assert chunk["tool"] == "pdf-sections/4" and json.loads(chunk["counts"])["chunks"] == 1
     summary = _rows(measurements.summary_path())
     assert [r["docling_from_cache"] for r in summary] == ["no", "yes"]
     assert summary[0]["chunks"] == "1" and int(summary[0]["blocks"]) > 0 and summary[0]["blocks_by_kind"]
