@@ -23,9 +23,9 @@ stands higher on a page first,
 drop_blank_page_notes() takes "This page intentionally left blank" out, theorem_labels() makes a paragraph of a
 theorem's label Docling read as a heading ("Proof", "Lemma 7.2"),
 as_slides() keeps one heading per slide when the PDF is slides (every page wider than tall) and keep_line_breaks()
-gives a slide's paragraphs their lines back ("Scope" points, one per line), join_page_listings()
-makes one block of a listing that a page break cut in two (not in slides: each slide's code is its own), and
-mark_figures() notes where each figure is, so an answer can show it.
+gives a slide's paragraphs their lines back ("Scope" points, one per line), and
+mark_figures() notes where each figure is, so an answer can show it. A listing that a page break cut stays a block
+per page: the PDF chunker joins it, so each piece cites its own pages.
 
 The title comes from the file's name (teachers upload a file, nothing more), as document_title() makes it for
 every format: "Lecture 5.pptx.pdf" is "Lecture 5", not "Lecture 5.pptx". The title starts every chunk's heading
@@ -49,9 +49,9 @@ from app.ingestion.pdf_images import add_missed_pictures
 from app.ingestion.pdf_labels import drop_blank_page_notes, theorem_labels
 from app.ingestion.pdf_math import mark_scripts, restore_symbols
 from app.ingestion.pdf_order import order_by_position
-from app.ingestion.pdf_slides import as_slides, is_slides, keep_line_breaks
-from app.ingestion.pdf_structure import (false_headings, join_page_listings, list_headings, name_chapters,
-                                        set_heading_levels, title_page_heading)
+from app.ingestion.pdf_slides import as_slides, keep_line_breaks
+from app.ingestion.pdf_structure import (false_headings, list_headings, name_chapters, set_heading_levels,
+                                        title_page_heading)
 from app.ingestion.registry import register
 from app.ingestion.storage import Timer
 
@@ -114,9 +114,6 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         blocks = as_slides(blocks, conversion.document)
     with timer("line_breaks"):
         blocks = keep_line_breaks(blocks, conversion.document, path)
-    with timer("page_listings"):
-        if not is_slides(conversion.document):            # a slide's code is its own: no page break cut it
-            blocks = join_page_listings(blocks)
     with timer("figures"):
         blocks = mark_figures(blocks, conversion.document)
     problems, notes = page_findings(meta.precheck)
