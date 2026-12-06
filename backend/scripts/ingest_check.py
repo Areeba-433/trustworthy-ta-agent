@@ -20,37 +20,17 @@ from collections import Counter
 from pathlib import Path
 
 from app.ingestion.chunking.sections import MIN_TOKENS
-from app.ingestion.contract import Chunk, ChunkedDocument, ParsedDocument
+from app.ingestion.contract import ChunkedDocument, ParsedDocument
 from app.ingestion.pipeline import ProcessResult, process
 from app.ingestion.precheck import UnsupportedFileType
 from app.ingestion.storage import record_stages, resource_dir, write_text_atomic
+from app.retrieval.citations import citation
 from scripts import measurements
 
 
 def resource_id_for(path: Path) -> str:
     """'Data Structures (3rd ed).pdf' -> 'check_Data-Structures-3rd-ed-': safe as a folder name, same every run."""
     return "check_" + re.sub(r"[^A-Za-z0-9_-]+", "-", path.stem)[:50]
-
-
-def citation(chunk: Chunk) -> str:
-    """How an answer would cite the chunk: 'pp. 4–5', 'slide 3', '12:40–14:05', 'lines 10–24' or its headings."""
-    loc = chunk.loc
-    if loc.page is not None:
-        return f"pp. {loc.page}–{loc.page_end}" if loc.page_end else f"p. {loc.page}"
-    if loc.slide is not None:
-        return f"slide {loc.slide}"
-    if loc.t_start is not None:
-        return f"{_clock(loc.t_start)}–{_clock(loc.t_end if loc.t_end is not None else loc.t_start)}"
-    if loc.line_start is not None:
-        end = loc.line_end if loc.line_end is not None else loc.line_start
-        return f"lines {loc.line_start}–{end}" if end != loc.line_start else f"line {loc.line_start}"
-    return " > ".join(chunk.heading_path[1:]) or chunk.heading_path[0]     # DOCX: the heading path is the citation
-
-
-def _clock(seconds: float) -> str:
-    minutes, secs = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
 def figures_line(parsed: ParsedDocument, chunked: ChunkedDocument | None) -> str:

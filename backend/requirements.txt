@@ -17,6 +17,9 @@ pypdfium2==5.14.0     # exact: the PDF steps use its low-level API
 torch==2.14.1
 docling==2.134.0
 tokenizers==0.23.2
+# --- retrieval and generation: local models (Ollama itself comes from ollama.com, not pip) ---
+sentence-transformers>=3.0     # runs bge-m3, the embedding model chunking/tokens.py counts for
+chromadb>=1.0
 # audio
 faster-whisper==1.2.1
 av==18.1.0
