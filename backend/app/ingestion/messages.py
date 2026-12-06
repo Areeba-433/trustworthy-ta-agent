@@ -8,6 +8,8 @@ GARBLED = "Some text in this file looks garbled; answers from it may be less rel
 INTERNAL = "Something went wrong while reading this file. Please try again later."
 SCANNED_PDF = "This PDF looks like a scan: most of its pages are pictures, not text. Please upload the digital version."
 GARBLED_PDF = "The text in most pages of this PDF can't be read correctly. Please upload another copy of the file."
+DRAWN_TEXT_PDF = ("The text in this PDF is drawn as shapes, not stored as text, so it can't be read (this can happen "
+                  "with \"Print to PDF\"). Please upload the original file or a PDF that keeps its text.")
 AUDIO_TOO_LONG = "This recording is too long. Please split it into parts under 3 hours."
 NO_SPEECH = "No speech was found in this recording."
 AUDIO_LONG = "This is a long recording, so processing it takes a while."

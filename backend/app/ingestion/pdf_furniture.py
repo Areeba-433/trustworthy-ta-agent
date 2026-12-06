@@ -22,14 +22,19 @@ Words are compared by their letters, not by their spelling: the tab is set in sm
 """
 import logging
 import re
+import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from docling_core.types.doc import (BoundingBox, ContentLayer, CoordOrigin, DocItemLabel, DoclingDocument,
-                                    ProvenanceItem, SectionHeaderItem, TableData, TableItem)
+                                    ProvenanceItem, SectionHeaderItem, TableData, TableItem, TextItem)
+
+from app.ingestion.contract import Block
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +47,23 @@ _ENTRY = re.compile(r"(?:^|\s)(?:\d{1,4}|[ivxlc]{1,7})$", re.IGNORECASE)   # a c
 _ENTRY_SHARE = 0.6      # a page next to the contents with this share of its lines ending in a page number is contents
 _MIN_ENTRIES = 3        # fewer lines than this is no contents page (a blank page's one note)
 _ENTRY_WORDS = 20       # words: a longer line is no entry (DataStructures.pdf: entries up to 15, references median 20)
+_OUTLINE_ENTRY = re.compile(r"\s(\d{1,4})$")   # an entry of a chapter's outline ends in its page: "C++ and C 22"
+_MIN_OUTLINE = 2        # entries: the OOP book's chapter 4 lists two ("Structures 132", "Enumerations 148")
 _RUNNING_HEAD = re.compile(r"[ivxlc]{1,7}\s+[A-Z].*")     # a front-matter running head: "xviii Preface"
 _HEAD_ZONE = 0.1        # the top of the page where a running head stands, as a share of the page's height
+_MARGIN = 0.12          # the top and bottom of the page where a running header or footer stands, as a share of it
+_REPEATED = 0.3         # a piece of the margins on this share of the pages or more is printed on every page...
+_MIN_PAGES = 3          # ...and on this many at least
+_PIECE_GAP = 2.5        # line heights: a wider gap between two runs of a margin line starts a new piece
+_MIN_LETTERS = 3        # a piece with fewer letters (a page number) is left to Docling
+
+
+@dataclass(frozen=True)
+class PageLine:
+    """A piece of text printed in the margin of most pages, as it stands on one page."""
+    text: str
+    top: float              # points from the visible page's top edge, as Docling measures
+    bottom: float
 
 
 @dataclass(frozen=True)
@@ -164,6 +184,249 @@ def remove_running_heads(doc: DoclingDocument) -> int:
             found += 1
     logger.info("%d running heads Docling read as headings left out", found)
     return found
+
+
+def remove_chapter_outlines(doc: DoclingDocument) -> int:
+    """Leave out the outline printed on a chapter's first page ("IN THIS CHAPTER", then "C++ and C 22" and the
+    like), with its heading and the chapter's heading printed again below it. Changes `doc` in place; returns how
+    many items it left out.
+
+    It is a small contents page: the numbers are printed page numbers, not the PDF's (the OOP book's page 162 is
+    PDF page 187), and a student's question would match the outline instead of the section that explains it. The
+    OOP book: 22 outlines, 173 entries, each outline a chunk of its own.
+
+    An outline is a run of at least two items on the page of a chapter's heading (a top-level heading), each a
+    short line ending in a number, the numbers never going down, and at least half of them naming a heading
+    further on in that chapter. A list of steps or exercises that ends in numbers does not name the chapter's
+    sections, so it stays. The heading right before the run goes too when the run is all its section holds ("IN
+    THIS CHAPTER"), and so does a top-level heading right after the run with the chapter's name: name_chapters()
+    made the printed label ("CHAPTER 9") a heading so the chapter's text would not belong to the outline, and
+    without the outline it is the chapter's heading a second time."""
+    items = [item for item, _ in doc.iterate_items(included_content_layers={ContentLayer.BODY})
+             if isinstance(item, TextItem) and item.prov and item.text.strip()]
+    levels = [item.level for item in items if isinstance(item, SectionHeaderItem)]
+    if not levels:
+        return 0
+    top = min(levels)
+    chapters: dict[int, set[str]] = defaultdict(set)          # page: the names of the top-level headings on it
+    for item in items:
+        if isinstance(item, SectionHeaderItem) and item.level == top:
+            chapters[item.prov[0].page_no].add(_name(item.text))
+
+    def is_chapter(item: TextItem) -> bool:
+        return isinstance(item, SectionHeaderItem) and item.level == top
+
+    def entry(item: TextItem, page: int) -> tuple[int, str] | None:
+        """(page number, name) of an outline's entry on `page`."""
+        text = item.text.strip()
+        found = _OUTLINE_ENTRY.search(text)
+        if item.prov[0].page_no != page or is_chapter(item) or found is None or len(text.split()) > _ENTRY_WORDS:
+            return None
+        name = _name(text[:found.start()])
+        return (int(found[1]), name) if any(c.isalpha() for c in name) else None
+
+    outlines = left_out = 0
+    start = 0
+    while start < len(items):
+        page = items[start].prov[0].page_no
+        end = start
+        while page in chapters and end < len(items) and entry(items[end], page):
+            end += 1
+        if end == start:
+            start += 1
+            continue
+        entries = [entry(item, page) for item in items[start:end]]
+        numbers = [number for number, _ in entries]
+        later: set[str] = set()                                # the headings further on in the chapter
+        for item in items[end:]:
+            if is_chapter(item) and _name(item.text) not in chapters[page]:
+                break
+            if isinstance(item, SectionHeaderItem):
+                later.add(_name(item.text))
+        if len(entries) >= _MIN_OUTLINE and numbers == sorted(numbers) and \
+                2 * sum(name in later for _, name in entries) >= len(entries):
+            gone = items[start:end]
+            before, after = items[start - 1] if start else None, items[end] if end < len(items) else None
+            if isinstance(before, SectionHeaderItem) and not is_chapter(before) and before.prov[0].page_no == page \
+                    and (after is None or isinstance(after, SectionHeaderItem) and after.level <= before.level):
+                gone.append(before)
+            if after is not None and is_chapter(after) and after.prov[0].page_no == page and \
+                    any(is_chapter(item) and _name(item.text) == _name(after.text) for item in items[:start]):
+                gone.append(after)
+            for item in gone:
+                item.content_layer = ContentLayer.FURNITURE
+            outlines += 1
+            left_out += len(gone)
+        start = end
+    logger.info("chapter outlines: %d, %d items left out", outlines, left_out)
+    return left_out
+
+
+def _name(text: str) -> str:
+    """The letters and digits, in lower case: an outline's "C++ and C" names the heading "C++ AND C"."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def remove_page_lines(blocks: Sequence[Block], doc: DoclingDocument, path: Path) -> list[Block]:
+    """The blocks without the lines a book prints in the margin of most of its pages, a footer like "©2015 Richard
+    L. Halterman" at the left and "Draft date: February 26, 2015" at the right (PF1.pdf, 635 of its 638 pages).
+    Docling marks them as page furniture on most pages, but on PF1's other 97 it read them as a paragraph, or joined
+    them to the last sentence above ("on most systems prints ©2015 Richard L. Halterman"). Between the two parts of
+    a listing that a page break cut, such a paragraph also kept the chunker from joining them.
+
+    pdfium finds the lines: a piece of a line in the top or bottom 12% of the page whose text (numbers aside) is
+    printed on at least 30% of the pages, at the same place and size. A section's running head ("3.2. VARIABLES AND
+    ASSIGNMENT", a few pages each) is not that, and stays Docling's to judge; so does a page number, which has no
+    letters. Then each block whose Docling item reaches such a piece on its page (or one of the items it was made
+    of: PF1.pdf page 327) loses the piece at its start or end, spaces aside, and a block left with nothing is left
+    out; seq is numbered again when one was. Words like the footer's elsewhere on the page are course text and stay.
+
+    It runs on the blocks, after restore_code_lines(): that step matches Docling's text to the PDF's lines inside the
+    item's box, footer included, and could not split a page Docling had made one item of (PF1.pdf page 424) into its
+    sentences and code once the footer was gone from the text."""
+    lines = page_lines(path)
+    if not lines:
+        return list(blocks)
+    items = {item.self_ref: item for item in doc.texts}
+    out: list[Block] = []
+    changed = 0
+    for block in blocks:
+        refs = block.extra.get("merged_from") or [block.extra.get("ref", "")]    # restore_code_lines() can join items
+        provs = [prov for ref in refs if ref in items for prov in items[ref].prov if prov.page_no in doc.pages]
+        pieces = [line for prov in provs for line in lines.get(prov.page_no, [])
+                  if _reaches_line(prov, line, doc.pages[prov.page_no].size.height)]
+        text = block.text
+        while True:                                  # both pieces of the footer can be there, in either order
+            cut = next((rest for line in pieces if (rest := _without(text, line.text)) is not None), None)
+            if cut is None:
+                break
+            text = cut
+        if text == block.text:
+            out.append(block)
+            continue
+        changed += 1
+        if any(ch.isalnum() for ch in text):         # a listing keeps its indentation; a sentence its spaces only
+            text = text.strip("\n").rstrip() if block.kind == "code" else " ".join(text.split())
+            out.append(block.model_copy(update={"text": text}))
+    logger.info("lines printed on most pages: on %d pages, %d blocks changed", len(lines), changed)
+    if len(out) == len(blocks):
+        return out
+    return [b if b.seq == n else b.model_copy(update={"seq": n}) for n, b in enumerate(out)]
+
+
+def page_lines(path: Path) -> dict[int, list[PageLine]]:
+    """{page number: the pieces of its margins that most pages print} for every page that has one. A piece counts
+    where it stands at the usual place and size: the title on a guide's first page, bigger and lower, can read like
+    its running head and is not one."""
+    found: dict[int, list[tuple[str, PageLine]]] = defaultdict(list)
+    seen: dict[str, list[PageLine]] = defaultdict(list)          # each key's pieces, on every page
+    pages_with: dict[str, set[int]] = defaultdict(set)
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        for index in range(len(pdf)):
+            page = pdf[index]
+            textpage = page.get_textpage()
+            try:
+                for key, line in _margin_pieces(page, textpage):
+                    found[index + 1].append((key, line))
+                    seen[key].append(line)
+                    pages_with[key].add(index + 1)
+            finally:
+                textpage.close()
+                page.close()
+        enough = max(_MIN_PAGES, _REPEATED * len(pdf))
+    finally:
+        pdf.close()
+    usual = {key: (median(line.top for line in lines), median(line.bottom - line.top for line in lines))
+             for key, lines in seen.items() if len(pages_with[key]) >= enough}
+    out = {}
+    for page, pieces in found.items():
+        kept = [line for key, line in pieces if key in usual and _usual(line, *usual[key])]
+        if kept:
+            out[page] = kept
+    return out
+
+
+def _usual(line: PageLine, top: float, height: float) -> bool:
+    """The piece stands where its key usually stands, at the usual size."""
+    return abs(line.bottom - line.top - height) <= 0.2 * height and abs(line.top - top) <= 2 * height
+
+
+def _margin_pieces(page: pdfium.PdfPage, textpage: pdfium.PdfTextPage) -> list[tuple[str, PageLine]]:
+    """(key, piece) for each piece of text in the page's top or bottom margin. pdfium gives a line as runs (a run
+    ends where the font changes); runs side by side make one piece, unless a wide gap parts them ("©2015 Richard L.
+    Halterman" ... "Draft date: February 26, 2015"). The key is the piece's text without spaces and with each number
+    as "#", in the top or the bottom margin: the same on every page, whatever page or date it names."""
+    left, bottom, right, top = page.get_cropbox()
+    margin = _MARGIN * (top - bottom)
+    runs = []
+    for i in range(textpage.count_rects()):
+        l, b, r, t = textpage.get_rect(i)
+        if bottom + margin < (b + t) / 2 < top - margin:
+            continue
+        text = textpage.get_text_bounded(l, b, r, t)
+        if text.strip():
+            runs.append((l, b, r, t, text))
+    lines: list[list[tuple]] = []                 # runs one beside the other: their heights mostly shared
+    for run in sorted(runs, key=lambda run: -(run[1] + run[3])):
+        first = lines[-1][0] if lines else None
+        if first is not None and min(run[3], first[3]) - max(run[1], first[1]) > 0.5 * min(run[3] - run[1],
+                                                                                             first[3] - first[1]):
+            lines[-1].append(run)
+        else:
+            lines.append([run])
+    pieces = []
+    for line in lines:
+        line.sort()
+        piece = line[0]
+        for l, b, r, t, text in line[1:]:
+            if l - piece[2] > _PIECE_GAP * (t - b):
+                pieces.append(piece)
+                piece = (l, b, r, t, text)
+            else:
+                piece = (piece[0], min(b, piece[1]), max(r, piece[2]), max(t, piece[3]), piece[4] + text)
+        pieces.append(piece)
+    out = []
+    for l, b, r, t, text in pieces:
+        if sum(ch.isalpha() for ch in text) < _MIN_LETTERS:
+            continue
+        side = "top" if (b + t) / 2 > (bottom + top) / 2 else "bottom"
+        key = side + ":" + re.sub(r"\d+", "#", _squeeze(text))
+        out.append((key, PageLine(text.strip(), top - t, top - b)))
+    return out
+
+
+def _reaches_line(prov: ProvenanceItem, line: PageLine, page_height: float) -> bool:
+    """Docling's box of the item reaches the piece's height on the page: the piece can be in its text."""
+    box = prov.bbox.to_top_left_origin(page_height)
+    return box.t <= line.bottom + _NEAR and line.top - _NEAR <= box.b
+
+
+def _without(text: str, piece: str) -> str | None:
+    """The text without the piece at its start or at its end, spaces aside; None when it is at neither."""
+    wanted = _squeeze(piece)
+    if not wanted:
+        return None
+    got, n = "", 0
+    for n, ch in enumerate(text):                  # from the start
+        got += _squeeze(ch)
+        if not wanted.startswith(got):
+            break
+        if got == wanted:
+            return text[n + 1:]
+    got = ""
+    for n in range(len(text) - 1, -1, -1):          # from the end
+        got = _squeeze(text[n]) + got
+        if not wanted.endswith(got):
+            break
+        if got == wanted:
+            return text[:n]
+    return None
+
+
+def _squeeze(text: str) -> str:
+    """Compared without spaces and in one form: pdfium and Docling can space "©2015" or write a ligature apart."""
+    return "".join(unicodedata.normalize("NFKC", text).split())
 
 
 def chapter_tabs(path: Path) -> dict[int, Tab]:

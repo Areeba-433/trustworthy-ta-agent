@@ -1,4 +1,5 @@
-"""remove_chapter_tabs(): the chapter tab on a page's edge ("9 INHERITANCE") never becomes course content."""
+"""remove_chapter_tabs(): the chapter tab on a page's edge ("9 INHERITANCE") never becomes course content; nor do
+the contents and index pages, a chapter's outline, a front-matter running head, or a footer printed on most pages."""
 from collections import Counter
 
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, ProvenanceItem,
@@ -8,7 +9,9 @@ from app.ingestion.converter import Conversion
 from app.ingestion.dispatcher import ingest_file
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.loaders import pdf
-from app.ingestion.pdf_furniture import chapter_tabs, remove_chapter_tabs, remove_running_heads, tab_characters
+from app.ingestion.pdf_furniture import (chapter_tabs, page_lines, remove_chapter_outlines, remove_chapter_tabs,
+                                         remove_page_lines, remove_running_heads, tab_characters)
+from conftest import write_pdf
 
 
 # Where Docling puts an item, in points from the page's top-left corner, as it measures
@@ -247,7 +250,7 @@ def test_the_pdf_loader_leaves_the_tab_out(chapter_tab_pdf, monkeypatch, data_di
     monkeypatch.setattr(pdf, "convert", docling_with_the_tab)
     doc = ingest_file(chapter_tab_pdf, "r1", "c1")
     assert [b.text for b in doc.blocks] == ["Inheritance lets a class reuse another class."]
-    assert "chapter_tabs" in doc.quality.seconds_taken
+    assert {"chapter_tabs", "outlines", "page_lines"} <= set(doc.quality.seconds_taken)
 
 
 # ======================================================================== contents and index pages
@@ -330,3 +333,164 @@ def test_a_book_without_a_document_index_is_left_as_it_is():
     doc = DoclingDocument(name="b")
     doc.add_text(DocItemLabel.TEXT, "A loop repeats its body.", prov=_prov(1))
     assert remove_contents_and_index(doc) == 0
+
+
+
+# ======================================================================== a chapter's outline
+
+_SECTIONS = ("Why Do We Need OOP?", "C++ and C", "Laying the Groundwork")
+
+
+def _chapter(entries: list[str], sections: tuple[str, ...] = _SECTIONS, headed: int = 0) -> DoclingDocument:
+    """A chapter's first page as name_chapters() leaves the OOP book's: the chapter's heading, "IN THIS CHAPTER",
+    the outline (its first `headed` entries read as headings), the printed label made the chapter's heading again.
+    Page 2: the chapter's text and its sections. Page 3: the next chapter."""
+    from docling_core.types.doc import Size
+    doc = DoclingDocument(name="book")
+    for page in range(1, 4):
+        doc.add_page(page_no=page, size=Size(width=595, height=842))
+    doc.add_heading("Chapter 1: The Big Picture", level=1, prov=_prov(1))
+    doc.add_heading("IN THIS CHAPTER", level=2, prov=_prov(1))
+    for entry in entries[:headed]:
+        doc.add_heading(entry, level=2, prov=_prov(1))
+    group = doc.add_list_group()
+    for entry in entries[headed:]:
+        doc.add_list_item(entry, parent=group, prov=_prov(1))
+    doc.add_heading("Chapter 1: The Big Picture", level=1, prov=_prov(1))
+    doc.add_text(DocItemLabel.TEXT, "This book teaches you how to program in C++.", prov=_prov(2))
+    for section in sections:
+        doc.add_heading(section, level=2, prov=_prov(2))
+        doc.add_text(DocItemLabel.TEXT, f"About {section}", prov=_prov(2))
+    doc.add_heading("Chapter 2: C++ Programming Basics", level=1, prov=_prov(3))
+    doc.add_heading("C++ and C", level=2, prov=_prov(3))
+    return doc
+
+
+def _paths(doc: DoclingDocument) -> list[tuple[str, list[str]]]:
+    return [(b.text, b.heading_path[1:]) for b in to_blocks(doc, "pdf", "OOP book")]
+
+
+def test_a_chapter_s_outline_goes_with_its_heading_and_the_chapter_s_heading_printed_again():
+    """The OOP book: 22 chapters open with "IN THIS CHAPTER" and entries ending in printed page numbers (its page
+    162 is PDF page 187); each outline was a chunk of its own, and each chapter's heading came twice."""
+    doc = _chapter(["Why Do We Need OOP? 10", "C++ and C 22", "Laying the Groundwork 23"])
+    assert remove_chapter_outlines(doc) == 5
+    assert _paths(doc)[:3] == [("Chapter 1: The Big Picture", ["Chapter 1: The Big Picture"]),
+                               ("This book teaches you how to program in C++.", ["Chapter 1: The Big Picture"]),
+                               ("Why Do We Need OOP?", ["Chapter 1: The Big Picture", "Why Do We Need OOP?"])]
+    assert ("Chapter 2: C++ Programming Basics", ["Chapter 2: C++ Programming Basics"]) in _paths(doc)
+
+
+def test_an_outline_of_two_entries_goes_when_docling_read_one_as_a_heading():
+    """The OOP book's chapter 4: "Structures 132" a heading, "Enumerations 148" a list item."""
+    doc = _chapter(["Structures 132", "Enumerations 148"], sections=("Structures", "Enumerations"), headed=1)
+    assert remove_chapter_outlines(doc) == 4
+    assert _paths(doc)[:2] == [("Chapter 1: The Big Picture", ["Chapter 1: The Big Picture"]),
+                               ("This book teaches you how to program in C++.", ["Chapter 1: The Big Picture"])]
+
+
+def test_a_list_ending_in_numbers_that_names_none_of_the_chapter_s_sections_stays():
+    doc = _chapter(["Press key 1", "Press key 2", "Press key 3"])
+    assert remove_chapter_outlines(doc) == 0
+    assert ("- Press key 2", ["Chapter 1: The Big Picture", "IN THIS CHAPTER"]) in _paths(doc)
+
+
+def test_entries_whose_numbers_go_down_or_that_stand_alone_are_no_outline():
+    assert remove_chapter_outlines(_chapter(["C++ and C 22", "Why Do We Need OOP? 10"])) == 0
+    assert remove_chapter_outlines(_chapter(["C++ and C 22"])) == 0
+
+
+def test_entries_away_from_a_chapter_s_first_page_stay():
+    """A review list in the chapter's text that names its sections with their pages is the chapter's text."""
+    from docling_core.types.doc import Size
+    doc = DoclingDocument(name="book")
+    for page in range(1, 4):
+        doc.add_page(page_no=page, size=Size(width=595, height=842))
+    doc.add_heading("Chapter 1: The Big Picture", level=1, prov=_prov(1))
+    doc.add_text(DocItemLabel.TEXT, "This book teaches you how to program in C++.", prov=_prov(1))
+    doc.add_heading("Review", level=2, prov=_prov(2))
+    group = doc.add_list_group()
+    for entry in ["C++ and C 22", "Laying the Groundwork 23"]:
+        doc.add_list_item(entry, parent=group, prov=_prov(2))
+    for section in _SECTIONS:
+        doc.add_heading(section, level=2, prov=_prov(3))
+    assert remove_chapter_outlines(doc) == 0
+
+
+# ======================================================================== lines printed on most pages
+
+def _footer_pdf(tmp_path, pages=4, footer_on=None):
+    """A book whose pages print a footer in two pieces, as PF1.pdf does: "©2015 Book Author" at the left and the
+    draft's date at the right, 50 points over the bottom edge. `footer_on`: the pages that print it (all by default)."""
+    content = []
+    for n in range(1, pages + 1):
+        text = f"BT /F1 11 Tf 72 700 Td (Body text of page {n}.) Tj ET"
+        if footer_on is None or n in footer_on:
+            text += (f" BT /F1 8 Tf 72 50 Td (©2015 Book Author) Tj ET"
+                     f" BT /F1 8 Tf 420 50 Td (Draft date: May {n}, 2015) Tj ET")
+        content.append(text)
+    return write_pdf(tmp_path / "book.pdf", content, fonts=("Times-Roman",))
+
+
+def _book(pages: int) -> DoclingDocument:
+    from docling_core.types.doc import Size
+    doc = DoclingDocument(name="book")
+    for n in range(1, pages + 1):
+        doc.add_page(page_no=n, size=Size(width=595, height=842))
+    return doc
+
+
+_TO_FOOTER = BoundingBox(l=72, t=130, r=530, b=796, coord_origin=CoordOrigin.TOPLEFT)    # the column down to the footer
+_FOOTER = BoundingBox(l=72, t=780, r=530, b=796, coord_origin=CoordOrigin.TOPLEFT)
+
+
+def test_the_footer_most_pages_print_is_found_with_where_it_stands(tmp_path):
+    lines = page_lines(_footer_pdf(tmp_path))
+    assert sorted(lines) == [1, 2, 3, 4]
+    assert [line.text for line in lines[2]] == ["©2015 Book Author", "Draft date: May 2, 2015"]
+    assert all(770 < line.top < line.bottom < 800 for line in lines[2])      # from the top edge, as Docling measures
+
+
+def test_a_line_on_few_pages_is_no_footer(tmp_path):
+    assert page_lines(_footer_pdf(tmp_path, footer_on={2})) == {}
+
+
+def test_the_footer_goes_from_the_text_and_the_words_elsewhere_stay(tmp_path):
+    """PF1.pdf: the footer as a paragraph of its own, in either order (pages 65, 424), joined to the sentence above it
+    (page 624: "on most systems prints ©2015 Richard L. Halterman"), and its words in a sentence away from it."""
+    doc = _book(4)
+    doc.add_text(DocItemLabel.TEXT, "Body text of page 1. ©2015 Book Author", prov=_prov(1, _TO_FOOTER))
+    doc.add_text(DocItemLabel.TEXT, "©2015 Book Author Draft date: May 2, 2015", prov=_prov(2, _FOOTER))
+    doc.add_text(DocItemLabel.TEXT, "Draft date: May 3, 2015 © 2015 Book Author", prov=_prov(3, _FOOTER))
+    doc.add_text(DocItemLabel.TEXT, "We thank ©2015 Book Author", prov=_prov(4))                  # high on the page
+    doc.add_text(DocItemLabel.TEXT, "A ©2015 Book Author B", prov=_prov(4, _TO_FOOTER))          # not at an end
+    blocks = remove_page_lines(to_blocks(doc, "pdf", "Book"), doc, _footer_pdf(tmp_path))
+    assert [b.text for b in blocks] == ["Body text of page 1.", "We thank ©2015 Book Author", "A ©2015 Book Author B"]
+    assert [b.seq for b in blocks] == [0, 1, 2]
+
+
+def test_a_listing_keeps_its_indentation_when_the_footer_goes(tmp_path):
+    doc = _book(4)
+    doc.add_code("    total += n;\n}\n©2015 Book Author", prov=_prov(1, _TO_FOOTER))
+    blocks = remove_page_lines(to_blocks(doc, "pdf", "Book"), doc, _footer_pdf(tmp_path))
+    assert [b.text for b in blocks] == ["    total += n;\n}"]
+
+
+def test_a_block_made_of_two_items_loses_the_footer_one_of_them_reaches(tmp_path):
+    """restore_code_lines() joins a run Docling cut into items (PF1.pdf page 327); the block keeps the first one's id,
+    whose box is higher on the page."""
+    doc = _book(4)
+    first = doc.add_text(DocItemLabel.TEXT, "you can invoke it", prov=_prov(1))
+    second = doc.add_text(DocItemLabel.TEXT, "©2015 Book Author", prov=_prov(1, _FOOTER))
+    block = to_blocks(doc, "pdf", "Book")[0]
+    block = block.model_copy(update={"text": "©2015 Book Author",
+                                     "extra": {**block.extra, "merged_from": [first.self_ref, second.self_ref]}})
+    assert remove_page_lines([block], doc, _footer_pdf(tmp_path)) == []
+
+
+def test_a_title_like_the_running_head_but_bigger_stays(tmp_path):
+    """A guide's first page shows its title in big letters where the other pages print it small as a running head."""
+    pages = ["BT /F1 8 Tf 72 805 Td (Figures pipeline guide) Tj ET"] * 3
+    pages[0] += " BT /F1 24 Tf 72 760 Td (Figures pipeline guide) Tj ET"
+    lines = page_lines(write_pdf(tmp_path / "guide.pdf", pages, fonts=("Times-Roman",)))
+    assert [len(lines[n]) for n in (1, 2, 3)] == [1, 1, 1] and lines[1][0].bottom - lines[1][0].top < 12
