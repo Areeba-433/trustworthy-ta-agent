@@ -11,6 +11,7 @@ from app.models.audit_log import AuditLog, AuditAction
 from app.models.course import Course
 from app.models.enrollment import Enrollment
 from app.models.teaching_assistant import TeachingAssistant, TAStatus
+from app.models.course_resource import CourseResource, ResourceStatus, ResourceFileType
 
 __all__ = [
     "User",
@@ -25,4 +26,7 @@ __all__ = [
     "Enrollment",
     "TeachingAssistant",
     "TAStatus",
+    "CourseResource",
+    "ResourceStatus",
+    "ResourceFileType",
 ]
