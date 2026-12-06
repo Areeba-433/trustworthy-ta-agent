@@ -10,6 +10,7 @@ during a run are shown by type only, because a message could quote a block.
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import tempfile
 from collections import Counter
@@ -23,7 +24,7 @@ from pptx.shapes.picture import Picture
 
 from app.core.config import settings
 from app.ingestion.cleaning.common import title_from_filename
-from tests.ingestion.pptx_fixtures import BUILDERS, MIXED_SLIDES, TEXTS, census, write_deck
+from tests.ingestion.pptx_fixtures import BUILDERS, EQUATION_SLIDES, MIXED_SLIDES, TEXTS, census, write_deck
 
 SHORT = {"heading": "H", "paragraph": "P", "list_item": "L", "table": "T", "caption": "C", "figure_text": "FT",
          "slide_notes": "N", "code": "Co", "formula": "Fo", "figure": "F", "transcript": "Tr"}
@@ -121,6 +122,34 @@ def layout_check(blocks: list) -> str:
             f"footer dropped {yes(not any('footer' in text for text in texts))}, sections {sections}/4")
 
 
+def equations_check(blocks: list) -> str:
+    """The equations deck: formula blocks and their LaTeX, the paragraph of words and an equation, the hidden text
+    box with no equation, the equation box between two text boxes and the one in a formula card (a group), and LaTeX
+    left broken by math-italic letters (an escaped brace, \\{, is a character, not a group)."""
+    formulas = [b for b in blocks if b.kind == "formula"]
+    latex = [b.extra["latex"] for b in formulas if "latex" in b.extra]
+    inline = [x for b in blocks if b.kind == "paragraph" for x in b.extra.get("inline_latex", [])]
+    groups = [re.sub(r"\\[{}]", "", x) for x in latex + inline]
+    broken = sum("\\mathit" in x or x.count("{") != x.count("}") or "genfrac" in x or "\\text{" in x for x in groups)
+    middle = {case: [b.kind for b in blocks if b.loc.slide == EQUATION_SLIDES.index(case) + 1 and b.kind != "heading"]
+              for case in ("between", "in_group")}
+    return (f"formulas {len(formulas)}/8, latex {len(latex)}/7, inline latex {len(inline)}/1, "
+            f"hidden box words {found([TEXTS['equations']['hidden_box']], blocks)}/1, "
+            f"between boxes {yes(middle['between'] == ['paragraph', 'formula', 'paragraph'])}, "
+            f"in card {yes(middle['in_group'] == ['paragraph', 'formula', 'paragraph'])}, broken latex {broken}")
+
+
+def cards_check(blocks: list) -> str:
+    """The cards deck: each card read whole though its text boxes reach into the next card (slides 1-2), and a
+    panel behind the whole slide changing nothing (slide 3)."""
+    texts = TEXTS["cards"]
+    on = {s: [b.text for b in blocks if b.loc.slide == s and b.kind != "heading"] for s in (1, 2, 3)}
+    three = [t for pair in zip(texts["card_titles"], texts["card_bodies"]) for t in pair]
+    grid = [t for pair in zip(texts["grid_labels"], texts["grid_captions"]) for t in pair]
+    whole = (on[1] == three) + (on[2] == grid)
+    return f"cards read whole {whole}/2, panel unchanged {yes(on[3] == texts['panel'])}"
+
+
 def order_kept(blocks: list) -> bool:
     joined = "\n".join(b.text for b in blocks)
     places = [joined.find(text) for text in TEXTS["order"]]
@@ -149,6 +178,8 @@ CHECKS: dict[str, Callable[[list, Any, int], str]] = {
     "text_box_titles": lambda b, c, s: f"headings {sum(x.kind == 'heading' for x in b)}/2, "
                                        f"under own title {yes(under_own_title(b))}",
     "slide_layout": lambda b, c, s: layout_check(b),
+    "equations": lambda b, c, s: equations_check(b),
+    "cards": lambda b, c, s: cards_check(b),
 }
 
 

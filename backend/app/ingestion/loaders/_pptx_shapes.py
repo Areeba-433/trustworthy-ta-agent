@@ -8,15 +8,19 @@
 - Every shape on every slide, walked in the slide XML, groups and mc:AlternateContent included, with its own text,
   so the loader can audit where each shape's content went (audit() below).
 - Text Docling never sees. python-pptx, and so Docling, skips every shape inside mc:AlternateContent, and PowerPoint
-  wraps each text box holding an equation in one; those paragraphs are read here, equations as linear text. SmartArt
-  text is read from the slide's diagram-data part.
+  wraps each text box holding an equation in one; those paragraphs are read here, with their boxes from the XML, and
+  loaders/pptx.py makes them blocks. Each equation is written in the team's plain notation with its LaTeX kept
+  (Docling's OMML converter, on plain letters, with the few forms it gets wrong repaired), as linear text where the
+  converter fails. SmartArt text is read from the slide's diagram-data part.
 
 The deck is opened once: python-pptx reads the zip once, and diagram parts come from the package already in memory.
 Nothing here decides what becomes a block; loaders/pptx.py does.
 """
 from __future__ import annotations
 
+import copy
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -63,6 +67,7 @@ def _local(element: Any) -> str:
 class Paragraph:
     text: str
     math_only: bool = False      # the paragraph is one equation and nothing else
+    latex: tuple[str, ...] = ()  # the LaTeX of each equation in it, in order (none where the converter failed)
 
 
 @dataclass(frozen=True)
@@ -75,9 +80,11 @@ class Shape:
     hidden_from_docling: bool = False           # inside mc:AlternateContent: python-pptx and Docling skip it
     has_equation: bool = False
     picture_fill: bool = False                  # a shape filled with a picture
+    geometry: str = ""                          # a drawn shape's preset outline: "rect", "roundRect", "line"...
     top: float | None = None                    # top edge / slide height; None inside a group (own coordinates)
     size: float = 0.0                           # largest font size of its text, in points (0: no text)
     emu: tuple[int, int, int, int] | None = None    # left, top, width, height, as python-pptx and Docling read them
+                                                    # (a hidden shape: from its own XML, groups carried out)
     monospace: bool = False                     # most of its text is in a fixed-width font
 
     @property
@@ -115,9 +122,9 @@ def read_deck(path: Path) -> Deck:
         boxes = _boxes(slide.shapes)
         for element, hidden_from_docling, top_level in _walk(slide.shapes._spTree):
             shape = _shape(number, element, hidden_from_docling)
+            emu = _xml_box(element) if hidden_from_docling else boxes.get(_shape_id(element))
             shape = replace(shape, top=_top(element, height) if top_level else None,
-                            size=font_size(element, defaults), emu=boxes.get(_shape_id(element)),
-                            monospace=monospace(element))
+                            size=font_size(element, defaults), emu=emu, monospace=monospace(element))
             facts.shapes.append(shape)
             if shape.kind == "smartart":
                 facts.smartart.append(_smartart_lines(slide.part, element))
@@ -159,9 +166,11 @@ def _shape(slide: int, element: Any, hidden_from_docling: bool) -> Shape:
         detail = (f"placeholder {ph_type}" if ph_type else
                   "text box" if text_box is not None and text_box.get("txBox") in ("1", "true") else "shape")
         paragraphs = tuple(_paragraph(p) for p in element.iterfind(f"{_q('p:txBody')}/{_q('a:p')}"))
+        geometry = element.find(f"{_q('p:spPr')}/{_q('a:prstGeom')}")
         return Shape(slide, f"{prefix}sp ({detail})", "text", ph_type, paragraphs, hidden_from_docling,
                      has_equation=element.find(f".//{_q('m:oMath')}") is not None,
-                     picture_fill=element.find(f"{_q('p:spPr')}/{_q('a:blipFill')}") is not None)
+                     picture_fill=element.find(f"{_q('p:spPr')}/{_q('a:blipFill')}") is not None,
+                     geometry=geometry.get("prst", "") if geometry is not None else "")
     if name == "graphicFrame":
         data = element.find(f"{_q('a:graphic')}/{_q('a:graphicData')}")
         kind = FRAME_KINDS.get(data.get("uri") if data is not None else "", "unknown")
@@ -184,6 +193,41 @@ def _boxes(shapes: Any) -> dict[str, tuple[int, int, int, int]]:
         if None not in (shape.left, shape.top, shape.width, shape.height):
             found[str(shape.shape_id)] = (int(shape.left), int(shape.top), int(shape.width), int(shape.height))
     return found
+
+
+def _xml_box(element: Any) -> tuple[int, int, int, int] | None:
+    """A shape's box on the slide from its own XML, as left, top, width, height in EMU: for a shape inside
+    mc:AlternateContent, which python-pptx never sees. Never looked up by id: ids are not unique on a slide (Docling's
+    code says so), and the mc:Fallback copy repeats the id. Inside a group (a formula card: a rectangle and an
+    equation box) the box is in the group's own units, so it is carried out through each group to the slide's."""
+    box = _xfrm(element, "p:spPr")
+    if box is None:
+        return None
+    (left, top, width, height), _ = box
+    for group in element.iterancestors(_q("p:grpSp")):              # the innermost group first
+        outer = _xfrm(group, "p:grpSpPr")
+        if outer is None or outer[1] is None:
+            return None
+        (g_left, g_top, g_width, g_height), (own_left, own_top, own_width, own_height) = outer
+        x, y = g_width / (own_width or g_width or 1), g_height / (own_height or g_height or 1)
+        left, top = g_left + (left - own_left) * x, g_top + (top - own_top) * y
+        width, height = width * x, height * y
+    return round(left), round(top), round(width), round(height)
+
+
+def _xfrm(element: Any, properties: str) -> tuple[tuple[int, ...], tuple[int, ...] | None] | None:
+    """(left, top, width, height) of an a:xfrm, and a group's own (left, top, width, height) from a:chOff/a:chExt."""
+    xfrm = element.find(f"{_q(properties)}/{_q('a:xfrm')}")
+    if xfrm is None:
+        return None
+    off, ext, own_off, own_ext = (xfrm.find(_q(f"a:{name}")) for name in ("off", "ext", "chOff", "chExt"))
+    if off is None or ext is None:
+        return None
+    box = (int(off.get("x", 0)), int(off.get("y", 0)), int(ext.get("cx", 0)), int(ext.get("cy", 0)))
+    if own_off is None or own_ext is None:
+        return box, None
+    return box, (int(own_off.get("x", 0)), int(own_off.get("y", 0)), int(own_ext.get("cx", 0)),
+                 int(own_ext.get("cy", 0)))
 
 
 def _shape_id(element: Any) -> str | None:
@@ -270,8 +314,9 @@ def font_size(element: Any, defaults: dict[int, float]) -> float:
 
 
 def _paragraph(p: Any) -> Paragraph:
-    """A paragraph's text as Docling writes it (runs, fields, line breaks as spaces), equations written out."""
-    parts, math, words = [], 0, 0
+    """A paragraph's text as Docling writes it (runs, fields, line breaks as spaces), equations in the team's plain
+    notation, and the LaTeX of each equation."""
+    parts, math, words, latex = [], 0, 0, []
     for child in p:
         name = _local(child)
         if name in ("r", "fld"):
@@ -281,16 +326,104 @@ def _paragraph(p: Any) -> Paragraph:
         elif name == "br":
             parts.append(" ")
         elif child.tag == _q("a14:m"):                      # holds m:oMathPara or m:oMath
-            parts.append(linear_math(child))
+            text, found = _equation(child)
+            parts.append(text)
+            latex += found
             math += 1
     text = "".join(parts).replace("\v", " ").strip()
-    return Paragraph(text, math_only=math > 0 and words == 0)
+    return Paragraph(text, math_only=math > 0 and words == 0, latex=tuple(latex))
 
 
-# ================================================================ equations (OMML) as linear text
+# ================================================================ equations (OMML): plain notation and LaTeX
+
+def _equation(node: Any) -> tuple[str, list[str]]:
+    """An a14:m in the team's plain notation on one line, and the LaTeX of each m:oMath in it. Where Docling's
+    converter fails (it raises KeyError on a structure without its properties element), linear text and no LaTeX."""
+    from docling.backend.docx.latex.omml import oMath2Latex      # imported here, like the loader's heavy imports
+
+    from app.ingestion.latex_notation import latex_to_plain
+
+    node = _math_letters(node)
+    try:
+        found = [repair_latex(str(oMath2Latex(math)).strip()) for math in node.iter(_q("m:oMath"))]
+    except Exception:
+        return linear_math(node), []
+    lines = [line.strip() for latex in found for line in latex_to_plain(latex).splitlines() if line.strip()]
+    return "; ".join(lines) or linear_math(node), found
+
+
+def _math_letters(node: Any) -> Any:
+    """A copy of the equation whose math-italic letters (U+1D400 to U+1D7FF: 𝑇, 𝑛, 𝛩, as PowerPoint and WPS save
+    them) are plain letters. Docling's converter writes "\\mathit{T" for 𝑇 and never closes the brace, which breaks
+    the LaTeX and the plain notation made from it. Italic h is saved as ℎ (U+210E) and needs nothing: the converter
+    writes h."""
+    node = copy.deepcopy(node)
+    for t in node.iter(_q("m:t")):
+        t.text = "".join(unicodedata.normalize("NFKC", c) if 0x1D400 <= ord(c) <= 0x1D7FF else c
+                         for c in t.text or "")
+    return node
+
+
+_TEXT_SYMBOL = re.compile(r"\\text\{\s*\\(text[a-z]+)\s*\}")
+_TEXT_SYMBOLS = {"textrightarrow": r"\rightarrow", "textleftarrow": r"\leftarrow", "textuparrow": r"\uparrow",
+                 "textdownarrow": r"\downarrow", "textdiv": r"\div", "textperiodcentered": r"\cdot",
+                 "textbullet": r"\bullet", "textellipsis": r"\ldots", "textdegree": r"^{\circ}", "textlnot": r"\neg"}
+_BARE_FUNCTION = re.compile(r"(?<![\\A-Za-z])(log|ln|lg|exp|sin|cos|tan|sec|csc|cot|max|min|sup|inf|lim|gcd|det|arg)"
+                            r"(?=[_^])")
+_OPEN_DOUBLE_STRUCK = re.compile(r"\\mathbb\{([A-Z])(?!\})")
+_NO_BAR = r"\genfrac{}{}{0pt}{}"
+
+
+def repair_latex(latex: str) -> str:
+    """The forms Docling's OMML converter writes wrong, in the form renderers and latex_to_plain() read: an arrow or
+    a dot typed in an equation (\\text{ \\textrightarrow }, which shows in plain text as "\\textrightarrow"), a
+    function with a subscript that lost its backslash (log_{2}n, plain "log_2n"), a binomial
+    (\\genfrac{}{}{0pt}{}{n}{k}, plain "genfrac 0ptnk") and ℝ, ℕ, ℤ left open (\\mathbb{R). Counted on two real
+    decks: 9 functions, 2 arrows, 2 binomials in 53 equations."""
+    latex = _TEXT_SYMBOL.sub(lambda m: f" {_TEXT_SYMBOLS[m[1]]} " if m[1] in _TEXT_SYMBOLS else m[0], latex)
+    latex = _BARE_FUNCTION.sub(r"\\\1", latex)
+    latex = _OPEN_DOUBLE_STRUCK.sub(r"\\mathbb{\1}", latex)
+    return _binomials(latex)
+
+
+def _binomials(latex: str) -> str:
+    """(\\genfrac{}{}{0pt}{}{n}{k}) -> \\binom{n}{k}; without brackets around it, a stack: {n \\atop k}."""
+    out, at = [], 0
+    while (start := latex.find(_NO_BAR, at)) >= 0:
+        top, middle = _braced(latex, start + len(_NO_BAR))
+        bottom, end = _braced(latex, middle) if top is not None else (None, middle)
+        before = latex[at:start]
+        if top is None or bottom is None:
+            out.append(before + _NO_BAR)
+            at = start + len(_NO_BAR)
+            continue
+        for opening, closing in ((r"\left(", r"\right)"), ("(", ")")):
+            if before.rstrip().endswith(opening) and latex.startswith(closing, end):
+                out.append(f"{before.rstrip()[:-len(opening)]}\\binom{{{top}}}{{{bottom}}}")
+                end += len(closing)
+                break
+        else:
+            out.append(f"{before}{{{top} \\atop {bottom}}}")
+        at = end
+    return "".join(out) + latex[at:]
+
+
+def _braced(text: str, at: int) -> tuple[str | None, int]:
+    """The inside of the {...} group that starts at `at`, and where it ends; (None, at) when there is none."""
+    if not text.startswith("{", at):
+        return None, at
+    depth = 0
+    for i in range(at, len(text)):
+        if text[i] in "{}" and text[i - 1] != "\\":
+            depth += 1 if text[i] == "{" else -1
+            if depth == 0:
+                return text[at + 1:i], i + 1
+    return None, at
+
 
 def linear_math(node: Any) -> str:
-    """An equation as one line: x^2, (a+b)/c, sqrt(x), ∑_(i=1)^n i. Readable, not reversible."""
+    """An equation as one line: x^2, (a+b)/c, sqrt(x), ∑_(i=1)^n i. Readable, not reversible: the fallback where
+    Docling's converter fails."""
     if node.tag in (_q("a14:m"), _q("m:oMathPara")):
         return " ".join(linear_math(math) for math in node.iter(_q("m:oMath")))
     name = _local(node)

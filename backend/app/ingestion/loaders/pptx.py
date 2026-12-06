@@ -15,6 +15,10 @@ Each rule answers something measured on Docling 2.134.0 (step 1 of the PPTX plan
   block holds no words a student could search for. A deck whose only text is titles (no picture either) is
   refused: headings add no text, so the chunker would make no chunk (Phase 0);
 - hidden slides are kept, and each of their blocks carries extra["hidden"] = True (contract 2.1 has no field yet);
+- PowerPoint puts every text box holding an equation in mc:AlternateContent, which Docling skips (26 equation
+  boxes in one real deck, all "skipped" in the audit): each of their paragraphs becomes a block where its box
+  stands. An equation alone is a formula block in the team's plain notation with extra["latex"]; any other paragraph
+  is a paragraph, its equations' LaTeX in extra["inline_latex"] (formulas guide, Step 1; no Mathpix);
 - where the blocks stand on the slide decides their order, footers, code, number cells and section labels
   (_pptx_layout): Docling reads a slide in rows, which mixes side-by-side parts.
 A coverage audit (_pptx_shapes.audit) puts every shape in "extracted", "skipped:<reason>" or "unknown"; unknown
@@ -29,13 +33,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.ingestion import messages
-from app.ingestion.cleaning.common import detect_lang, find_repeated_lines, is_repeated, title_from_filename
+from app.ingestion.cleaning.common import (clean_text, detect_lang, find_repeated_lines, is_repeated,
+                                           title_from_filename)
 from app.ingestion.contract import Block, BlockKind, Location, ParsedDocument, ResourceMeta, SourceType
 from app.ingestion.documents import FileRefused, parsed_document
 from app.ingestion.loaders import _pptx_layout as layout
 from app.ingestion.loaders import _pptx_shapes as shapes
 from app.ingestion.registry import register
-from app.ingestion.storage import Timer
+from app.ingestion.storage import Timer, note_stage
 
 if TYPE_CHECKING:                       # type hints only: importing docling-core takes seconds
     from docling_core.types.doc import DoclingDocument
@@ -100,10 +105,12 @@ def extract(path: Path, file_sha256: str | None, title: str) -> Extraction:
     with timer("slide_rules"):
         kept = layout.drop_position_footers(_drop_footers(raw), doc)
         blocks = _promote_titles(_own_slide_headings(kept), deck)
+    with timer("formulas"):                              # after the footer rules, before the layout rules place them
+        blocks = layout.insert(blocks, _hidden_text_blocks(deck, blocks, title))
     with timer("layout"):
         monospace = {(s.slide, s.emu) for slide in deck.slides for s in slide.shapes if s.monospace and s.emu}
         blocks = layout.code_blocks(blocks, doc, monospace)
-        blocks = layout.reading_order(layout.number_cells(blocks, doc, title), doc)
+        blocks = layout.reading_order(layout.number_cells(blocks, doc, title), doc, card_boxes(deck))
         blocks = layout.section_labels(_title_first(blocks), doc)
     with timer("charts_figures"):
         blocks = layout.mark_figures(layout.insert(blocks, _chart_tables(doc, blocks, title)), doc)
@@ -259,6 +266,63 @@ def _chart_tables(doc: "DoclingDocument", blocks: list[Block], title: str) -> li
         if text:
             found.append(_new_block("table", text, picture.prov[0].page_no, blocks, title,
                                     figure_id=figure_name(picture), ref=picture.self_ref))
+    return found
+
+
+def card_boxes(deck: shapes.Deck) -> dict[int, list[tuple[int, int, int, int]]]:
+    """Per slide, the boxes (left, top, right, bottom in EMU) of the rectangles with no text and no picture drawn on
+    the slide itself: the cards and panels behind text, which the layout rules read as one part each. Lines, arrows
+    and circles are a diagram's, not cards (one real deck draws a map's roads as 116 line shapes). Scripts read it
+    too (scripts/pptx_report.py)."""
+    cards: dict[int, list[tuple[int, int, int, int]]] = {}
+    for slide in deck.slides:
+        for shape in slide.shapes:
+            rectangle = shape.geometry == "rect" or shape.geometry.endswith("Rect")      # roundRect, snip1Rect...
+            if shape.tag == "sp (shape)" and rectangle and shape.top is not None and shape.emu and not shape.lines \
+                    and not shape.picture_fill:
+                left, top, width, height = shape.emu
+                cards.setdefault(slide.number, []).append((left, top, left + width, top + height))
+    return cards
+
+
+def _hidden_text_blocks(deck: shapes.Deck, blocks: list[Block], title: str) -> list[Block]:
+    """Text boxes python-pptx and Docling skip (inside mc:AlternateContent; PowerPoint puts every equation text box
+    in one): an equation alone in its paragraph becomes a formula block, any other paragraph a paragraph.
+
+    A formula block keeps its LaTeX in extra["latex"] (two equations in one paragraph, rare: joined by a LaTeX line
+    break, as their text is by "; "), a paragraph its equations' LaTeX in extra["inline_latex"], in order; both say
+    extra["formula_from"] = "omml". extra["emu_box"] = [left, top, right, bottom] in EMU, Docling's own boxes' unit,
+    lets reading_order() put the block where its box stands. A formula's text is never cleaned: formula is one of the
+    verbatim kinds.
+    """
+    found: list[Block] = []
+    boxes = 0
+    for slide in deck.slides:
+        for shape in slide.shapes:
+            if not (shape.hidden_from_docling and shape.kind == "text"):
+                continue
+            boxes += shape.has_equation
+            for paragraph in shape.paragraphs:
+                kind: BlockKind = "formula" if paragraph.math_only else "paragraph"
+                text = paragraph.text.strip() if kind == "formula" else clean_text(paragraph.text)
+                if not text:
+                    continue
+                extra: dict[str, object] = {}
+                if shape.emu:
+                    left, top, width, height = shape.emu
+                    extra["emu_box"] = [left, top, left + width, top + height]
+                if paragraph.latex:
+                    extra["formula_from"] = "omml"
+                    if kind == "formula":
+                        extra["latex"] = " \\\\ ".join(paragraph.latex)
+                    else:
+                        extra["inline_latex"] = list(paragraph.latex)
+                found.append(_new_block(kind, text, slide.number, blocks, title, **extra))
+    formulas = [b for b in found if b.kind == "formula"]
+    read = sum("latex" in b.extra for b in formulas)
+    note_stage(reader="omml", display_formulas=len(formulas), api_calls=0, api_seconds=0.0, answers_from_cache=0,
+               read=read, not_read=len(formulas) - read, no_formula=0, equation_boxes=boxes,
+               inline_formulas=sum(len(b.extra.get("inline_latex", [])) for b in found), hidden_text_blocks=len(found))
     return found
 
 
