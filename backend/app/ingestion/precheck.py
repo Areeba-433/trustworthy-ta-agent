@@ -54,7 +54,8 @@ def _fail(source_type: SourceType, reason: str) -> PrecheckResult:
 
 
 def _check(path: Path, source_type: SourceType) -> PrecheckResult:
-    if path.stat().st_size > settings.INGESTION_MAX_FILE_MB * 1024 * 1024:
+    limit_mb = settings.AUDIO_MAX_FILE_MB if source_type == "audio" else settings.INGESTION_MAX_FILE_MB
+    if path.stat().st_size > limit_mb * 1024 * 1024:
         return _fail(source_type, messages.TOO_LARGE)
     expected = _MAGIC.get(source_type)
     if expected:

@@ -1,6 +1,7 @@
 import pypdfium2 as pdfium
 import pytest
 
+from app.core.config import settings
 from app.ingestion import messages
 from app.ingestion.precheck import SUPPORTED_EXTENSIONS, UnsupportedFileType, precheck
 from conftest import write_pdf
@@ -116,3 +117,16 @@ def test_supported_types_match_the_upload_page():
     # If this fails, the list of types changed: update the upload page text too.
     assert set(SUPPORTED_EXTENSIONS) == {".pdf", ".docx", ".pptx", ".mp3", ".m4a", ".wav",
                                          ".cpp", ".h", ".hpp", ".txt", ".md"}
+
+
+def test_audio_has_its_own_size_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "INGESTION_MAX_FILE_MB", 0)
+    monkeypatch.setattr(settings, "AUDIO_MAX_FILE_MB", 1)
+    audio = tmp_path / "lecture.mp3"
+    audio.write_bytes(b"x" * 1000)
+    assert precheck(audio).ok
+    text = tmp_path / "notes.txt"
+    text.write_bytes(b"x" * 1000)
+    result = precheck(text)
+    assert not result.ok
+    assert result.reason == messages.TOO_LARGE
