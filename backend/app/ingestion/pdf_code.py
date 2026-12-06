@@ -127,6 +127,10 @@ def restore_code_lines(blocks: Sequence[Block], doc: DoclingDocument, path: Path
             out += new
     finally:
         pdf.close()
+    empty = sum(not b.text for b in out)
+    if empty:                                            # the contract refuses an empty text: the whole file would fail
+        logger.warning("code listings: %d pieces with no text left were dropped", empty)
+        out = [b for b in out if b.text]
     logger.info("code listings: %d rebuilt from the PDF text layer, %d with sentences taken out, %d of only "
                 "sentences; %d paragraphs, list items or formulas with code-font lines; %d regions Docling cut into "
                 "overlapping items", counts["rebuilt"], counts["split"], counts["sentences"], counts["text"],
@@ -485,26 +489,50 @@ def _rebuild(item: DocItem, docling_text: str, pdf: pdfium.PdfDocument, pages: d
 
 def _font_kinds(pdf: pdfium.PdfDocument) -> dict[str, bool]:
     """{font name: True if it is fixed-width} for the fonts with enough letters on pages spread over the file.
-    In a fixed-width font every letter of a line is equally wide; in an ordinary one "i" and "m" are not."""
-    same, letters = Counter(), Counter()
+    In a fixed-width font every letter of a line is equally wide; in an ordinary one "i" and "m" are not. Either of
+    two measures shows it: the letters' boxes, or the steps from one letter's start to the next one's. A slanted
+    code font has boxes of uneven width but even steps: PF1.pdf prints its comments in NimbusMonL-BoldObli, whose
+    boxes vary (about two thirds the usual width) while every step is 5.98 points, and its 941 comment lines were
+    taken for sentences and cut out of 360 listings."""
+    same, letters, even, steps = Counter(), Counter(), Counter(), Counter()
+    x, y = ctypes.c_double(), ctypes.c_double()
     count = len(pdf)
     for index in sorted({n * count // _FONT_PAGES for n in range(min(count, _FONT_PAGES))}):
         page = pdf[index]
         textpage = page.get_textpage()
         try:
             runs: dict[tuple[str, int], list[float]] = defaultdict(list)     # (font, line) -> letter widths
+            gaps: dict[tuple[str, int], list[float]] = defaultdict(list)     # (font, baseline) -> steps
+            before = None                        # (font, baseline) and start of the letter just before, if a letter
             for i in range(textpage.count_chars()):
-                if textpage.get_text_range(i, 1).isalpha():
-                    left, bottom, right, top = textpage.get_charbox(i, loose=True)
-                    runs[(_font_name(textpage, i), round((bottom + top) / 2))].append(right - left)
+                if not textpage.get_text_range(i, 1).isalpha():
+                    before = None
+                    continue
+                font = _font_name(textpage, i)
+                left, bottom, right, top = textpage.get_charbox(i, loose=True)
+                runs[(font, round((bottom + top) / 2))].append(right - left)
+                pdfium_c.FPDFText_GetCharOrigin(textpage.raw, i, ctypes.byref(x), ctypes.byref(y))
+                key = (font, round(y.value))
+                if before is not None and before[0] == key:
+                    gaps[key].append(x.value - before[1])
+                before = (key, x.value)
         finally:
             textpage.close()
             page.close()
         for (font, _), widths in runs.items():
-            usual = Counter(round(w, 1) for w in widths).most_common(1)[0][0]
-            same[font] += sum(abs(w - usual) <= _SAME_WIDTH for w in widths)
+            same[font] += _alike(widths)
             letters[font] += len(widths)
-    return {font: same[font] >= 0.9 * n for font, n in letters.items() if n >= _FONT_LETTERS}
+        for (font, _), between in gaps.items():
+            even[font] += _alike(between)
+            steps[font] += len(between)
+    return {font: same[font] >= 0.9 * n or (steps[font] >= _FONT_LETTERS and even[font] >= 0.9 * steps[font])
+            for font, n in letters.items() if n >= _FONT_LETTERS}
+
+
+def _alike(values: Sequence[float]) -> int:
+    """How many of the values are as wide as the most common one."""
+    usual = Counter(round(v, 1) for v in values).most_common(1)[0][0]
+    return sum(abs(v - usual) <= _SAME_WIDTH for v in values)
 
 
 def _font_name(textpage: pdfium.PdfTextPage, index: int) -> str:
@@ -571,9 +599,14 @@ def _line_kind(line: list[_Char], width: float) -> str:
     with a note beside it ("total = 42.5  <- the sum so far"). Otherwise a line is a
     sentence when a fifth or more of its letters and digits are in an ordinary font: a sentence can be full of code
     words ("calls update() and draw() again and again. The run() method"),
-    while a line of code has none in an ordinary font, or only an answer's number ("13. cout << setw(10);"). A line
-    of unknown fonts stays code."""
-    letters = [c for c in line if c.text.isalnum()]
+    while a line of code has none in an ordinary font, or only an answer's number ("13. cout << setw(10);"). A
+    listing's line number does not count: a bare number at the start of the line, in an ordinary font
+    (DataStructures.pdf pages 36 and 38: "16 }" was a sentence, and an empty line, only its number "2", one with no
+    text at all); an answer's "16." keeps its period and counts. A line of unknown fonts stays code."""
+    first_word = _words(line, width)[:1]                 # a listing's line number: "16" in the text font
+    skip = len(first_word[0]) if first_word and first_word[0].isdigit() and \
+        all(c.fixed is False for c in line[:len(first_word[0])]) else 0
+    letters = [c for c in line[skip:] if c.text.isalnum()]
     fixed = sum(c.fixed is True for c in letters)
     ordinary = sum(c.fixed is False for c in letters)
     first = 1                                            # characters in the line's first piece

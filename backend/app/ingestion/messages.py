@@ -8,6 +8,8 @@ GARBLED = "Some text in this file looks garbled; answers from it may be less rel
 INTERNAL = "Something went wrong while reading this file. Please try again later."
 SCANNED_PDF = "This PDF looks like a scan: most of its pages are pictures, not text. Please upload the digital version."
 GARBLED_PDF = "The text in most pages of this PDF can't be read correctly. Please upload another copy of the file."
+DRAWN_TEXT_PDF = ("The text in this PDF is drawn as shapes, not stored as text, so it can't be read (this can happen "
+                  "with \"Print to PDF\"). Please upload the original file or a PDF that keeps its text.")
 AUDIO_TOO_LONG = "This recording is too long. Please split it into parts under 3 hours."
 NO_SPEECH = "No speech was found in this recording."
 AUDIO_LONG = "This is a long recording, so processing it takes a while."
@@ -48,3 +50,12 @@ def no_text_units(unit_name: str, units: list[int]) -> str:
     if len(set(units)) == 1:
         return f"{unit_name.removesuffix('s')} {units[0]} has no readable text (it may be a picture only)."
     return f"{unit_name} {format_ranges(units)} have no readable text (they may be pictures only)."
+
+
+def formulas_not_read(not_read: int, sent: int) -> str:
+    """Display formulas with stacked parts (fractions, sums) the formula reader could not read: they keep the PDF's
+    text. Nothing is missing, so this is a note."""
+    if not_read == 1:
+        return "1 formula with fractions or sums could not be read exactly; answers about it may be less precise."
+    return (f"{not_read} of {sent} formulas with fractions or sums could not be read exactly; answers about them may "
+            "be less precise.")

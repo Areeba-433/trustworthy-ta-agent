@@ -11,6 +11,13 @@ from app.ingestion.chunking import tokens
 from app.ingestion.converter import Conversion
 
 
+@pytest.fixture(autouse=True)
+def no_formula_reader(monkeypatch):
+    """No test calls Mathpix, whatever .env says (it costs money and needs the network); a test that wants a
+    formula reader passes its own stand-in."""
+    monkeypatch.setattr(settings, "FORMULA_OCR", "off")
+
+
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     """Every test writes into its own empty temporary folder."""
@@ -113,8 +120,10 @@ def listing_pdf(tmp_path):
     `lines` as a code listing in Courier 9 pt (every character exactly 5.4 points wide), then another sentence.
     Indentation is typed as spaces, or by_position: the line simply starts further right, as many books do it.
     A line can also be ("sentence", text): a line of Times-Roman in the listing, as books write between two pieces
-    of code; ("note", code, note): code, then 12 columns further a note in Times-Roman beside it; or ("inline",
-    text, code): a sentence in Times-Roman that ends with a word of code.
+    of code; ("note", code, note): code, then 12 columns further a note in Times-Roman beside it; ("inline",
+    text, code): a sentence in Times-Roman that ends with a word of code; or ("comment", text): a comment in
+    Courier-Oblique set letter by letter, every other letter a little bigger but each one column (5.4 points) after
+    the last, so the letters' boxes differ in width while the steps are even, like PF1.pdf's slanted code font.
     `corner` is where the page starts in PDF points; one of our real books starts at (54, 55). `tab` adds a chapter
     tab on the page's right edge beside the listing, like the OOP book's odd pages: "9" and "INHERITANCE" turned.
     Returns (path, box): the listing's box in points from the page's corner, as Docling's default reader reports it."""
@@ -123,6 +132,10 @@ def listing_pdf(tmp_path):
         bottom = top - (len(lines) - 1) * step
         rows = [(72.0, top + 30, "/F2 10", "MULTSHAP draws three shapes:")]       # F1: Courier, F2: Times-Roman
         for n, line in enumerate(lines):
+            if isinstance(line, tuple) and line[0] == "comment":
+                rows.extend((72.0 + k * 5.4, top - n * step, "/F3 9.6" if k % 2 else "/F3 9", letter)
+                            for k, letter in enumerate(line[1]))
+                continue
             if isinstance(line, tuple):
                 rows.append((72.0, top - n * step, "/F1 9" if line[0] == "note" else "/F2 10", line[1]))
                 if line[0] == "note":
@@ -139,7 +152,7 @@ def listing_pdf(tmp_path):
         if tab:                                                  # turned: reads bottom to top
             content += (f"\nBT /F2 12 Tf 0 1 -1 0 {560 + dx} {bottom + dy} Tm (INHERITANCE) Tj ET"
                         f"\nBT /F2 14 Tf {548 + dx} {bottom + 90 + dy} Td (9) Tj ET")
-        path = write_pdf(tmp_path / "listing.pdf", [content], fonts=("Courier", "Times-Roman"),
+        path = write_pdf(tmp_path / "listing.pdf", [content], fonts=("Courier", "Times-Roman", "Courier-Oblique"),
                          mediabox=(dx, dy, dx + 595, dy + 842))
         widest = max((12 + len(line[-1]) if line[0] == "note" else sum(map(len, line[1:]))) if isinstance(line, tuple)
                      else len(line) for line in lines)

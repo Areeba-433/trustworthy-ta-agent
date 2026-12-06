@@ -18,7 +18,7 @@ from docling_core.types.doc import DoclingDocument
 
 from app.ingestion import messages
 from app.ingestion.documents import FileRefused
-from app.ingestion.storage import cache_path, write_text_atomic
+from app.ingestion.storage import cache_path, note_stage, write_text_atomic
 
 if TYPE_CHECKING:                          # for type hints only: the real import waits until it's needed
     from docling.document_converter import DocumentConverter
@@ -86,9 +86,12 @@ def convert(path: Path, source_type: str, file_sha256: str | None = None) -> Con
     cached = cache_file(file_sha256, source_type) if file_sha256 else None
     if cached is not None and cached.exists():
         try:
-            return Conversion(DoclingDocument.load_from_json(cached), from_cache=True)
+            conversion = Conversion(DoclingDocument.load_from_json(cached), from_cache=True)
+            note_stage(docling_from_cache=True)
+            return conversion
         except (OSError, ValueError):      # a damaged cache file must never stop ingestion
             logger.warning("unreadable cache file, reading the original again: %s", cached.name)
+    note_stage(docling_from_cache=False)
     conversion = _run_docling(path, source_type)
     if cached is not None and not conversion.problems:      # keep complete results only
         write_text_atomic(cached, json.dumps(conversion.document.export_to_dict()))
