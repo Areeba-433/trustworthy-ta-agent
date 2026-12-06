@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from PIL import Image
 
 from app.ingestion.mathpix import FormulaReadError, ReaderUnavailable
-from app.ingestion.pdf_formulas import Reader, _read
+from app.ingestion.pdf_formulas import Reader, read_cached
 from app.ingestion.storage import note_stage
 
 logger = logging.getLogger(__name__)
@@ -152,7 +152,7 @@ def read_old_equations(equations: list[OldEquation], docling_images: dict[int, o
             logger.info("old equation %d: its preview picture can't be drawn here", n + 1)
             continue
         try:
-            out[n], _ = _read(reader, png)
+            out[n], _ = read_cached(reader, png)
         except ReaderUnavailable as error:
             logger.warning("formula reader stopped: %s", error)
             stopped = True
