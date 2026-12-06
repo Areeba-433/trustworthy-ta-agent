@@ -72,7 +72,7 @@ async def list_enrolled_course_resources(
 # ---------------------------------------------------------------------------
 
 @router.post("/{course_id}/resources", status_code=status.HTTP_201_CREATED)
-async def upload_resource(
+def upload_resource(
     course_id: UUID,
     file: UploadFile = File(...),
     teacher: User = Depends(require_role("TEACHER")),
@@ -137,7 +137,7 @@ async def get_course_resource(
 
 
 @router.delete("/{course_id}/resources/{resource_id}")
-async def delete_course_resource(
+def delete_course_resource(
     course_id: UUID,
     resource_id: UUID,
     teacher: User = Depends(require_role("TEACHER")),
