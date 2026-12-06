@@ -5,14 +5,26 @@
 Docling reads the text; python-docx reads the facts Docling misses (styles, fonts, hidden runs, content
 controls), and docx_flowchart.py reads shapes and arrows. The rules run in this order:
 
+ 0. _drop_table_echoes the words of formatted table cells, which Docling repeats after the table, are left out
  1. _drop_word_extras  the table of contents and the cover page are left out
  2. _drop_hidden_text  text set to Hidden in Word is left out
  3. _mark_code         runs of monospace paragraphs become one code block, with Word's exact spacing
- 4. _join_scripts      superscript and subscript are written out (O(n^2), H_2O) in one block
+ 4. _join_paragraphs   a paragraph Docling cut at a link, a bold word or an equation is one block again;
+                       superscript and subscript are written out (O(n^2), H_2O)
+ 4b. _plain_formulas   Word's equations are written in the team's plain notation (latex_to_plain), the way PDF
+                       formulas are; their LaTeX is kept in extra (see below)
  5. _mark_captions     Caption-style paragraphs become captions and take the id of the picture next to them
  6. _promote_titles    in a file without heading styles, bold title lines become headings
  7. _add_flowcharts    a flowchart drawn with shapes becomes one figure_text block listing its arrows
 
+Word equations (OMML) arrive from Docling as exact LaTeX, so they need no Mathpix. They are written like a PDF
+formula after Mathpix: a display equation is a formula block with text "(a + b)/2", extra["latex"] = Docling's
+LaTeX and extra["formula_from"] = "omml"; an inline equation stays in its sentence ("costs O(n^2) in the worst
+case"), and its paragraph gets extra["inline_latex"] = each equation's LaTeX in order, and the same formula_from.
+An old equation (Equation Editor 3.0 or MathType, an embedded object) reaches Docling only as its preview picture.
+docx_old_equations.py finds each one in the Word file and, when Mathpix is on (FORMULA_OCR=mathpix), reads its
+picture; it then becomes a formula block like a PDF formula after Mathpix (formula_from = "mathpix"). One that is
+not read leaves the file "degraded", with a message telling the teacher how to convert it.
 Pictures add no text of their own (no OCR): to_blocks() keeps each one as a "[Figure]" block with its figure_id.
 Stage times go into quality.seconds_taken (docx_*), next to the dispatcher's.
 """
@@ -26,14 +38,18 @@ from docx import Document as WordDocument
 from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml.ns import nsmap, qn
 from docx.text.paragraph import Paragraph
-from docling_core.types.doc import DoclingDocument, GroupItem
+from docling_core.types.doc import DoclingDocument, GroupItem, TableItem
 
+from app.ingestion import messages
 from app.ingestion.cleaning.common import clean_text, detect_lang, title_from_filename
 from app.ingestion.contract import Block, ParsedDocument, ResourceMeta
 from app.ingestion.converter import PARSER, PARSER_VERSION, convert
 from app.ingestion.docling_blocks import to_blocks
 from app.ingestion.documents import parsed_document
+from app.ingestion.latex_notation import latex_to_plain
 from app.ingestion.loaders.docx_flowchart import Flowchart, read_flowcharts
+from app.ingestion.loaders.docx_old_equations import OldEquation, find_old_equations, read_old_equations
+from app.ingestion.mathpix import formula_reader
 from app.ingestion.registry import register
 from app.ingestion.storage import Timer
 
@@ -53,6 +69,10 @@ _NOT_CODE_STYLE = re.compile(r"heading|title|caption|toc|list")
 _RUN_SCRIPT = f'{qn("w:rPr")}/{qn("w:vertAlign")}'           # superscript / subscript
 _SCRIPT_MARK = {"superscript": "^", "subscript": "_"}       # O(n^2), H_2O: how a raised or lowered run is written
 _SCRIPT_SLACK = 3                           # letters: the raised/lowered text Docling may leave out, per gap
+_OMATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"    # a Word equation (OMML)
+_ANCHOR_LOOKAHEAD = 200                     # blocks: how far ahead the paragraph an old equation goes after is looked for
+_EQUATION = "\ue000"                        # where an equation sits in Word's written text: never in real text
+_JOIN_LOOKAHEAD = 60                        # blocks: how far ahead a Word paragraph's pieces are looked for
 _RUN_BOLD, _RUN_SIZE = f'{qn("w:rPr")}/{qn("w:b")}', f'{qn("w:rPr")}/{qn("w:sz")}'
 _OUTLINE = f'{qn("w:pPr")}/{qn("w:outlineLvl")}'
 _TITLE_WORDS = 12                          # a bold title line is short
@@ -64,6 +84,14 @@ _SHAPE_KINDS = ("paragraph", "heading", "list_item")   # the kinds Docling gives
 _SHAPE_GAP = 3                              # blocks: at most this many other blocks between two pieces of a chart
 
 
+class _WordParagraph(NamedTuple):
+    """One body paragraph as Word has it, for _join_paragraphs()."""
+    letters: str                    # its letters and digits, lower case: equations have none in Word's run text
+    written: str | None = None      # its text with ^ and _ and an _EQUATION mark per equation; None if it has neither
+    leading: int = 0                # equations before its first words ("E = mc² links energy and mass")
+    trailing: int = 0               # equations after its last words ("The mean is (a+b)/2.")
+
+
 class _WordFacts(NamedTuple):
     """What Word knows about its paragraphs but Docling does not tell us."""
     captions: Counter[str]          # paragraphs in the Caption style
@@ -71,7 +99,10 @@ class _WordFacts(NamedTuple):
     visible: dict[str, str]         # text of a paragraph with hidden words -> the same text without them
     code: list[list[str]]           # runs of paragraphs set in a monospace font, line by line as Word shows them
     titles: list[tuple[str, int]]   # bold title lines (key, level), only for a file without any heading style
-    scripts: list[str]              # paragraphs with superscript or subscript, written out: "O(n^2) time"
+    paragraphs: list[_WordParagraph]   # each body paragraph: (its letters, its text written out with ^ and _
+                                               # when it has superscript or subscript, else None)
+    old_equations: tuple[OldEquation, ...] = ()     # Equation Editor 3.0 / MathType objects (docx_old_equations)
+    pictures_expected: int = -1     # Docling pictures the body should give; -1 when that can't be worked out
 
 
 def _norm(text: str) -> str:
@@ -103,12 +134,34 @@ def _run_text(paragraph, keep_hidden: bool) -> str:
     return "".join(run.text for run in _own_runs(paragraph) if keep_hidden or not _is_hidden(run))
 
 
+def _runs_and_equations(paragraph) -> list:
+    """The paragraph's own runs and equations in reading order. An equation's letters are not run text."""
+    return [e for e in paragraph.iter(_RUN, _OMATH)
+            if next(e.iterancestors(_P)) is paragraph and not any(True for _ in e.iterancestors(_OMATH))]
+
+
+def _edge_equations(paragraph) -> tuple[int, int]:
+    """How many equations come before the paragraph's first words and after its last ones:
+    (1, 0) for "E = mc² links energy and mass", (0, 1) for "The mean is (a+b)/2." (a "." has no letters)."""
+    kinds = [("eq" if e.tag == _OMATH else "word" if any(ch.isalnum() for ch in e.text) else "")
+             for e in _runs_and_equations(paragraph) if e.tag == _OMATH or not _is_hidden(e)]
+    kinds = [kind for kind in kinds if kind]
+    if "word" not in kinds:
+        return 0, 0                                 # equations only: a display equation, not joined
+    first, last = kinds.index("word"), len(kinds) - 1 - kinds[::-1].index("word")
+    return first, len(kinds) - 1 - last
+
+
 def _script_text(paragraph) -> str | None:
-    """The paragraph's text with its superscript and subscript written out (O(n^2), H_2O, 2^n), or None
-    when it has none."""
+    """The paragraph's text with its superscript and subscript written out (O(n^2), H_2O, 2^n) and an
+    _EQUATION mark where each equation is (filled from its formula block later), or None when it has neither."""
     parts: list[str] = []
     found = False
-    for run in _own_runs(paragraph):
+    for run in _runs_and_equations(paragraph):
+        if run.tag == _OMATH:
+            parts.append(_EQUATION)                 # Word's runs carry the spaces around it
+            found = True
+            continue
         if _is_hidden(run):
             continue
         text = run.text
@@ -202,7 +255,7 @@ def _bold_share_and_size(paragraph, style, styles_by_id: dict) -> tuple[float, f
 
 
 def _word_facts(path: Path) -> _WordFacts:
-    empty = _WordFacts(captions=Counter(), skipped=Counter(), visible={}, code=[], titles=[], scripts=[])
+    empty = _WordFacts(captions=Counter(), skipped=Counter(), visible={}, code=[], titles=[], paragraphs=[])
     try:
         word = WordDocument(str(path))
     except Exception:
@@ -215,7 +268,7 @@ def _word_facts(path: Path) -> _WordFacts:
     has_headings = False
     title_lines: list[tuple[str, float]] = []    # (key, font size) of bold title lines
     styles_by_id = {style.style_id: style for style in word.styles}
-    scripts: list[str] = []
+    paragraphs: list[_WordParagraph] = []
 
     def end_code_run() -> None:
         while lines and not lines[-1].strip():
@@ -245,8 +298,9 @@ def _word_facts(path: Path) -> _WordFacts:
         # Code is a paragraph, not a heading, caption or list item, (nearly) all in a monospace font.
         if any(True for _ in element.iterancestors(qn("w:tc"), qn("w:txbxContent"))):
             continue
-        if (written := _script_text(element)) is not None:
-            scripts.append(written)
+        if letters := _letters(_run_text(element, keep_hidden=False)):
+            leading, trailing = _edge_equations(element)
+            paragraphs.append(_WordParagraph(letters, _script_text(element), leading, trailing))
         raw = _run_text(element, keep_hidden=False)
         paragraph_font = _style_font(style)
         mono = total = 0
@@ -283,8 +337,9 @@ def _word_facts(path: Path) -> _WordFacts:
     if not has_headings:                    # a file with real headings keeps its bold lines as paragraphs
         sizes = sorted({size for _, size in title_lines}, reverse=True)
         titles = [(key, min(sizes.index(size) + 1, _TITLE_LEVELS)) for key, size in title_lines]
+    old_equations, pictures = find_old_equations(word)
     return _WordFacts(captions=captions, skipped=skipped, visible=visible, code=code, titles=titles,
-                      scripts=scripts)
+                      paragraphs=paragraphs, old_equations=tuple(old_equations), pictures_expected=pictures)
 
 
 def _drop_word_extras(blocks: list[Block], skipped: Counter[str]) -> list[Block]:
@@ -372,41 +427,189 @@ def _letters(text: str) -> str:
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
-def _script_span(blocks: list[Block], first: int, whole: str) -> int:
-    """How many blocks from `first` make up the paragraph whose letters are `whole`, allowing a few left-out
-    letters between them (the raised or lowered text); 0 if they don't."""
+def _completes(rest: list[Block], whole: str, end: int) -> bool:
+    """Whether the next words (past any formula blocks) are the paragraph's last few letters: then a short
+    last word like "is" is part of the paragraph, not a superscript the cleaner dropped."""
+    if end >= len(whole):
+        return False
+    piece = next((_letters(block.text) for block in rest if block.kind != "formula"), "")
+    return bool(piece) and whole.endswith(piece) and whole.find(piece, end) >= end
+
+
+def _paragraph_span(blocks: list[Block], first: int, whole: str, slack: int, leading: int = 0,
+                    trailing: int = 0) -> int:
+    """How many blocks from `first` make up the Word paragraph whose letters are `whole`; 0 if they don't.
+
+    An equation inside the sentence comes as a formula block between two pieces (its letters are not in Word's
+    run text). `slack` letters may be missing between pieces: a superscript "2" the cleaner dropped.
+    A paragraph that starts with `leading` equations starts with that many formula blocks, and one that ends
+    with `trailing` equations ends with that many. Word says so, so a display equation on its own line is
+    never pulled into the paragraph before or after it.
+    """
+    lead = blocks[first:first + leading]
+    if len(lead) < leading or any(block.kind != "formula" for block in lead):
+        return 0
     end = 0
-    for count, block in enumerate(blocks[first:], start=1):
+    for count, block in enumerate(blocks[first + leading:], start=1):
+        if block.kind == "formula" and count > 1:
+            continue
         piece = _letters(block.text)
-        if block.kind not in ("paragraph", "list_item") or not piece:
+        allowed = ("paragraph", "list_item") if count > 1 or leading else ("paragraph", "list_item", "heading",
+                                                                             "caption")
+        if block.kind not in allowed or not piece:       # a heading or caption is matched only whole, to keep step
             return 0
-        at = 0 if whole.startswith(piece) and count == 1 else whole.find(piece, end) if count > 1 else -1
-        if at < 0 or at - end > _SCRIPT_SLACK:
+        at = (0 if whole.startswith(piece) else -1) if count == 1 else whole.find(piece, end)
+        if at < 0 or at - end > slack:
             return 0
         end = at + len(piece)
-        if len(whole) - end <= _SCRIPT_SLACK:
-            return count
+        if len(whole) - end <= slack and not _completes(blocks[first + leading + count:], whole, end):
+            tail = blocks[first + leading + count:first + leading + count + trailing]
+            if len(tail) < trailing or any(block.kind != "formula" for block in tail):
+                return 0
+            return leading + count + trailing
     return 0
 
 
-def _join_scripts(blocks: list[Block], scripts: list[str]) -> list[Block]:
-    """Put back superscript and subscript: "O(n^2)", not "O(n" + ") ..." with the 2 lost.
+def _plain(latex: str) -> str:
+    """An equation in the team's plain notation; Docling's LaTeX as it is if it can't be written so."""
+    try:
+        return latex_to_plain(latex) or latex
+    except Exception:                       # latex_to_plain never sees a broken formula in the tests; never crash
+        logger.debug("equation kept as LaTeX: %r", latex, exc_info=True)
+        return latex
 
-    Docling cuts a paragraph where a run is raised or lowered, and the cleaner then drops a piece that is only
-    "2" or ".", so "O(n2)" came back as two blocks reading "O(n" and ") real superscript run." The pieces are
-    found by their letters and replaced by one block with Word's text, written with ^ and _.
+
+def _joined(pieces: list[Block]) -> str:
+    """The pieces' own text as one sentence: an equation in plain notation, no space before . , ; : ) or after (."""
+    out = ""
+    for block in pieces:
+        text = _plain(block.text) if block.kind == "formula" else block.text
+        if out and text[0] not in ".,;:!?)]}" and out[-1] not in "([{":
+            out += " "
+        out += text
+    return out
+
+
+def _with_equations(written: str, pieces: list[Block]) -> str:
+    """Word's text with ^ and _, each equation put back where Word has it (in plain notation, like _joined).
+
+    When Word's equations and the formula blocks don't pair up one to one, the pieces are joined instead:
+    a superscript may then stay unmarked, but no equation is ever lost.
+    """
+    formulas = [block.text for block in pieces if block.kind == "formula"]
+    if written.count(_EQUATION) != len(formulas):
+        return _joined(pieces)
+    for latex in formulas:
+        written = written.replace(_EQUATION, _plain(latex), 1)
+    return " ".join(written.split())
+
+
+def _join_paragraphs(blocks: list[Block], paragraphs: list[_WordParagraph]) -> list[Block]:
+    """Make each Word paragraph that Docling cut into pieces one block again.
+
+    Docling starts a new piece wherever the formatting changes inside a sentence: a link, a bold label
+    ("Funding:" + "None."), an inline equation, a superscript. Each piece became its own block, and a piece
+    that is only "2" or "." was dropped by the cleaner, so "O(n2)" read "O(n" + ") time". Word's paragraphs
+    are matched to the blocks in order by their letters; the pieces are joined with their own text (links
+    and equations keep Docling's form), and a paragraph with superscript or subscript takes Word's text,
+    written with ^ and _, with its equations put back in, and so does a paragraph with an equation (a "." after
+    the last equation is a piece the cleaner dropped). A paragraph may start or end with an equation.
+    A paragraph that is already one block is left as it is.
     """
     out = list(blocks)
     start = 0
-    for written in scripts:
-        whole = _letters(written)
-        for first in range(start, len(out)):
-            span = _script_span(out, first, whole)
-            if span:
-                out[first:first + span] = [out[first].model_copy(update={"text": written})]
-                start = first + 1
-                break
+    for whole, written, leading, trailing in paragraphs:
+        for first in range(start, min(start + _JOIN_LOOKAHEAD, len(out))):
+            span = _paragraph_span(out, first, whole, _SCRIPT_SLACK if written else 0, leading, trailing)
+            if not span:
+                continue
+            base = out[first + leading]                     # the first words: the joined block keeps their kind
+            pieces = out[first:first + span]
+            if base.kind in ("paragraph", "list_item") and (span > 1 or (written and written != base.text)):
+                text = _with_equations(written, pieces) if written else _joined(pieces)
+                extra = dict(base.extra)
+                if latex := [block.text for block in pieces if block.kind == "formula"]:
+                    extra.update(inline_latex=latex, formula_from="omml")
+                out[first:first + span] = [base.model_copy(update={"text": text, "extra": extra})]
+            start = first + 1
+            break
     return out
+
+
+def _plain_formulas(blocks: list[Block]) -> list[Block]:
+    """Each formula block left (a display equation) in plain notation, its LaTeX kept: the PDF formula form."""
+    return [block.model_copy(update={"text": _plain(block.text),
+                                     "extra": {**block.extra, "latex": block.text, "formula_from": "omml"}})
+            if block.kind == "formula" and "latex" not in block.extra else block for block in blocks]
+
+
+def _anchor(blocks: list[Block], start: int, letters: str) -> int | None:
+    """The block an old equation goes after: the first from `start` holding the paragraph's letters; -1 for an
+    equation before any words (it goes first); None if the paragraph is not found."""
+    if not letters:
+        return -1
+    for n in range(start, min(start + _ANCHOR_LOOKAHEAD, len(blocks))):
+        if blocks[n].kind not in ("formula", "figure") and letters in _letters(blocks[n].text):
+            return n
+    return None
+
+
+def _add_old_equations(blocks: list[Block], equations: tuple[OldEquation, ...], latex: list[str | None],
+                       pictures_sure: bool) -> tuple[list[Block], int]:
+    """Each old equation read becomes a formula block, written like a PDF formula after Mathpix: plain notation,
+    extra["latex"], extra["formula_from"] = "mathpix". An inline one goes right after its sentence (not inside it:
+    Docling's text has no mark where it stood), one on its own line after the paragraph before it. Its Docling
+    picture, a "[Figure]" with no words (or nothing, when the picture was icon-sized), is taken out when the count
+    of pictures agrees. Returns the blocks and how many equations are still missing."""
+    out, drop = list(blocks), set()
+    missing, cursor, last_at, run = 0, 0, None, 0
+    for equation, tex in zip(equations, latex):
+        at = _anchor(out, cursor, equation.after) if tex is not None and equation.after is not None else None
+        if at is None:
+            missing += 1
+            continue
+        run = run + 1 if at == last_at else 1                    # several after one paragraph keep their order
+        near = out[max(at, 0)] if out else None
+        if near is None:
+            missing += 1
+            continue
+        out.insert(at + run, Block(seq=0, kind="formula", text=_plain(tex), heading_path=near.heading_path,
+                                   loc=near.loc, lang=near.lang, extra={"latex": tex, "formula_from": "mathpix"}))
+        last_at, cursor = at, max(at, 0)
+        if pictures_sure and equation.picture is not None:
+            drop.add(f"#/pictures/{equation.picture}")
+    return [b for b in out if not (b.kind == "figure" and b.extra.get("ref") in drop)], missing
+
+
+def _docling_images(doc: DoclingDocument) -> dict[int, object]:
+    """Docling's picture N -> its image (PIL), for the pictures it could draw."""
+    images = {}
+    for n, picture in enumerate(doc.pictures):
+        try:
+            if picture.image is not None and (image := picture.image.pil_image) is not None:
+                images[n] = image
+        except Exception:                       # a picture Docling stored badly: just not used
+            continue
+    return images
+
+
+def _table_cell_refs(doc: DoclingDocument) -> set[str]:
+    """Ids of the texts Docling keeps under a table: the formatted words of a cell, already in the table."""
+    refs: set[str] = set()
+    for item in doc.texts:
+        node = item
+        while node.parent is not None:
+            node = node.parent.resolve(doc)
+            if isinstance(node, TableItem):
+                refs.add(item.self_ref)
+                break
+    return refs
+
+
+def _drop_table_echoes(blocks: list[Block], cell_refs: set[str]) -> list[Block]:
+    """Docling keeps a formatted cell (bold "S1H1") both in the table and as a text under it, so the cell's
+    words came out again as paragraphs after the table. The table block already holds them."""
+    return [b for b in blocks if b.kind in ("table", "figure") or b.extra.get("ref") not in cell_refs]
 
 
 def _mark_captions(blocks: list[Block], captions: Counter[str]) -> list[Block]:
@@ -546,19 +749,31 @@ def load(path: Path, meta: ResourceMeta) -> ParsedDocument:
         facts = _word_facts(path)
     with timer("docx_blocks"):
         blocks = to_blocks(conversion.document, "docx", title)
+        blocks = _drop_table_echoes(blocks, _table_cell_refs(conversion.document))
         blocks = _drop_word_extras(blocks, facts.skipped)
         blocks = _drop_hidden_text(blocks, facts.visible)
         blocks = _mark_code(blocks, facts.code)
-        blocks = _join_scripts(blocks, facts.scripts)
+        blocks = _join_paragraphs(blocks, facts.paragraphs)
+        blocks = _plain_formulas(blocks)
         blocks = _mark_captions(blocks, facts.captions)
         blocks = _promote_titles(blocks, facts.titles, title)
+    missing = 0
+    if facts.old_equations:
+        with timer("docx_old_equations"):       # Mathpix, when FORMULA_OCR=mathpix; answers are cached
+            sure = facts.pictures_expected == len(conversion.document.pictures)
+            latex = read_old_equations(list(facts.old_equations),
+                                       _docling_images(conversion.document) if sure else {}, formula_reader())
+            blocks, missing = _add_old_equations(blocks, facts.old_equations, latex, sure)
     with timer("docx_flowcharts"):
         charts = _flowcharts(path)
         if charts:
             blocks, _ = _add_flowcharts(blocks, charts, _shape_text_refs(conversion.document))
+    problems = [*conversion.problems]
+    if missing:                                 # their content is missing, so the status drops to "degraded"
+        problems.append(messages.old_equations(missing))
     doc = parsed_document(
         meta, title=title, blocks=blocks, parser=PARSER, parser_version=PARSER_VERSION,
-        units_total=len(blocks), problems=conversion.problems,
+        units_total=len(blocks), problems=problems,
     )
     doc.quality.seconds_taken.update(timer.seconds)
     return doc
