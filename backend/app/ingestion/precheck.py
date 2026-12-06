@@ -30,6 +30,10 @@ LARGE_IMAGE_SHARE = 0.3
 GARBAGE_MAX = 0.15
 UNREADABLE_SHARE_MAX = 0.2     # more than 1 page in 5 without readable text: treat the file as a scan and refuse it
                                # (a book's picture cover or a few full-page figures stay under this)
+DRAWN_TEXT_SHAPES = 200        # almost no text but this many drawn shapes: the page's letters are drawn, not stored
+                               # as text. A study guide printed with "Microsoft Print to PDF": 419 to 3373 shapes on
+                               # each of its 39 pages, no letter. Pages with almost no text in our four test books
+                               # and slides: at most 3 shapes.
 
 class UnsupportedFileType(ValueError):
     pass
@@ -75,6 +79,11 @@ def _image_share(page) -> float:
     return min(1.0, covered / (width * height))
 
 
+def _drawn_shapes(page) -> int:
+    """How many shapes (lines, curves, filled outlines) the page draws."""
+    return sum(1 for _ in page.get_objects(filter=(pdfium_c.FPDF_PAGEOBJ_PATH,), max_depth=2))
+
+
 def _check_pdf(path: Path) -> PrecheckResult:
     try:
         pdf = pdfium.PdfDocument(str(path))
@@ -82,7 +91,7 @@ def _check_pdf(path: Path) -> PrecheckResult:
         password = "password" in str(err).lower()
         return _fail("pdf", messages.PASSWORD_PROTECTED if password else messages.UNREADABLE)
     scanned, garbage, large = [], [], []
-    scans = 0
+    scans = drawn = 0
     try:
         total = len(pdf)
         for i in range(total):
@@ -93,14 +102,18 @@ def _check_pdf(path: Path) -> PrecheckResult:
             if letters < MIN_LETTERS_PER_PAGE and share >= PICTURE_PAGE_SHARE:
                 scanned.append(i + 1)                        # almost no text, a big picture: no readable text
                 scans += share >= SCANNED_IMAGE_SHARE        # mostly picture: a scan
+            elif letters < MIN_LETTERS_PER_PAGE and _drawn_shapes(page) >= DRAWN_TEXT_SHAPES:
+                scanned.append(i + 1)                        # letters drawn as shapes: no readable text either,
+                drawn += 1                                   # and Docling (OCR off) finds none
             elif letters >= MIN_LETTERS_PER_PAGE and garbage_share(text) > GARBAGE_MAX:
                 garbage.append(i + 1)                        # has text, but it's broken
             if share >= LARGE_IMAGE_SHARE:
                 large.append(i + 1)
     finally:
         pdf.close()
-    if total and (scans + len(garbage)) / total > UNREADABLE_SHARE_MAX:   # mostly scanned pages or broken text
-        return _fail("pdf", messages.SCANNED_PDF if scans >= len(garbage) else messages.GARBLED_PDF)
+    if total and (scans + drawn + len(garbage)) / total > UNREADABLE_SHARE_MAX:   # mostly unreadable pages
+        reasons = {messages.SCANNED_PDF: scans, messages.DRAWN_TEXT_PDF: drawn, messages.GARBLED_PDF: len(garbage)}
+        return _fail("pdf", max(reasons, key=reasons.__getitem__))              # the commonest; a tie: a scan
     return PrecheckResult(                  # a few unreadable pages are listed so the loader can skip and report them
         source_type="pdf", pages_total=total,
         scanned_pages=scanned, garbage_pages=garbage, large_image_pages=large,

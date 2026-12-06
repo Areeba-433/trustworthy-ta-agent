@@ -119,7 +119,7 @@ def read_formulas(blocks: Sequence[Block], doc: DoclingDocument, path: Path,
                 page.close()
             asked, cached = time.monotonic(), False
             try:
-                latex, cached = _read(reader, png)
+                latex, cached = read_cached(reader, png)
             except ReaderUnavailable as error:
                 logger.warning("formula reader stopped: %s", error)
                 tally["not read"] += 1
@@ -263,9 +263,10 @@ def _cut(page: pdfium.PdfPage, box: tuple[float, float, float, float]) -> bytes:
     return out.getvalue()
 
 
-def _read(reader: Reader, png: bytes) -> tuple[str, bool]:
+def read_cached(reader: Reader, png: bytes) -> tuple[str, bool]:
     """(LaTeX, whether it came from the cache). Answers are kept whatever the check says: asking again costs the
-    same and gets the same answer. Failures are not kept, so the next run tries again."""
+    same and gets the same answer. Failures are not kept, so the next run tries again. Public: the DOCX loader's
+    old equations use the same cache, so each picture is paid for once whatever file it came from."""
     key = hashlib.sha256(f"{reader.name}:{_CACHE_VERSION}:".encode() + png).hexdigest()
     folder = data_dir() / "_cache" / "formulas"
     path = folder / f"{key}.json"
@@ -278,6 +279,9 @@ def _read(reader: Reader, png: bytes) -> tuple[str, bool]:
     folder.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, json.dumps({"reader": reader.name, "latex": latex}, ensure_ascii=False))
     return latex, False
+
+
+_read = read_cached     # the old private name, kept until the DOCX loader (PR #25) imports read_cached
 
 
 def _settled(answer: str, readings: Sequence[str]) -> str | None:
