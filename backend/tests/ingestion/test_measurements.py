@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from app.ingestion.storage import Timer, note_stage, record_stages, running_stage
+from app.ingestion.storage import StageSpan, Timer, note_stage, record_stages, running_stage
 from scripts import ingest_check, measurements
 
 
@@ -129,3 +129,14 @@ def test_a_good_file_has_a_row_per_stage_and_the_second_run_reads_docling_s_cach
     summary = _rows(measurements.summary_path())
     assert [r["docling_from_cache"] for r in summary] == ["no", "yes"]
     assert summary[0]["chunks"] == "1" and int(summary[0]["blocks"]) > 0 and summary[0]["blocks_by_kind"]
+
+
+@pytest.mark.parametrize(("details", "tool"), [
+    ({}, "none (FORMULA_OCR off)"),
+    ({"reader": "mathpix", "api_calls": 3}, "mathpix v3/text API"),
+    ({"reader": "mathpix", "api_calls": 0}, "mathpix answers from cache"),
+    ({"reader": "omml", "api_calls": 0}, "OMML in the file"),     # PPTX equations: never sent, never cached
+])
+def test_the_formulas_stage_names_the_tool_that_really_read_them(details, tool):
+    span = StageSpan(stage="formulas", parent="load", depth=1, started=0.0, details=details)
+    assert measurements._tool(span, None, "2.134.0", "pptx-slides/4", "pptx") == tool

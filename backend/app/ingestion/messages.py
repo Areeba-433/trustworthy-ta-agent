@@ -8,6 +8,8 @@ GARBLED = "Some text in this file looks garbled; answers from it may be less rel
 INTERNAL = "Something went wrong while reading this file. Please try again later."
 SCANNED_PDF = "This PDF looks like a scan: most of its pages are pictures, not text. Please upload the digital version."
 GARBLED_PDF = "The text in most pages of this PDF can't be read correctly. Please upload another copy of the file."
+DRAWN_TEXT_PDF = ("The text in this PDF is drawn as shapes, not stored as text, so it can't be read (this can happen "
+                  "with \"Print to PDF\"). Please upload the original file or a PDF that keeps its text.")
 AUDIO_TOO_LONG = "This recording is too long. Please split it into parts under 3 hours."
 NO_SPEECH = "No speech was found in this recording."
 AUDIO_LONG = "This is a long recording, so processing it takes a while."
@@ -57,3 +59,12 @@ def formulas_not_read(not_read: int, sent: int) -> str:
         return "1 formula with fractions or sums could not be read exactly; answers about it may be less precise."
     return (f"{not_read} of {sent} formulas with fractions or sums could not be read exactly; answers about them may "
             "be less precise.")
+
+
+def old_equations(count: int) -> str:
+    """Word files only: equations made with Equation Editor 3.0 or MathType are embedded objects, not Word equations,
+    so their content is not read and questions about them can't be answered. The teacher can convert them."""
+    which, it, them = ("1 equation was", "it", "it") if count == 1 else (f"{count} equations were", "they", "them")
+    return (f"{which} made with an old equation editor (Equation Editor 3.0 or MathType), so {it} can't be read and "
+            f"questions about {them} can't be answered. Retype {them} with Insert > Equation in Word (or convert "
+            f"{them} in MathType), then upload the file again.")

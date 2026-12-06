@@ -9,9 +9,13 @@ from docx.shared import Pt
 from PIL import Image, ImageDraw
 from app.ingestion import messages
 from app.ingestion.contract import Block, Location
-from app.ingestion.loaders.docx import (_add_flowcharts, _drop_word_extras, _join_scripts, _link_captions,
+from app.ingestion.loaders.docx import (_EQUATION, _WordParagraph, _add_flowcharts, _drop_table_echoes, _drop_word_extras,
+                                        _join_paragraphs,
+                                        _link_captions,
                                         _mark_captions, _mark_code, _promote_titles)
 from app.ingestion.loaders.docx_flowchart import HEADER as FLOWCHART_HEADER
+from app.ingestion.loaders.docx_old_equations import find_old_equations
+from app.ingestion.mathpix import NotAFormula
 from app.ingestion.loaders.docx_flowchart import Flowchart, read_flowcharts
 from app.ingestion.pipeline import process
 
@@ -354,13 +358,271 @@ def test_superscript_and_subscript_are_written_out_in_one_block(make_docx, data_
                           "A plain line."]
 
 
-def test_join_scripts_puts_the_pieces_docling_cut_back_together():
+def _letters_of(text):
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def test_join_paragraphs_puts_the_pieces_docling_cut_back_together():
     blocks = [_block("Intro."), _block("SUP_REAL: O(n"), _block(") real superscript run."),
-              _block("SUP_POWER: 2"), _block("n"), _block("grows faster than n"), _block("Next.")]
-    out = _join_scripts(blocks, ["SUP_REAL: O(n^2) real superscript run.",
-                                 "SUP_POWER: 2^n grows faster than n^3."])
+              _block("SUP_POWER: 2"), _block("n"), _block("grows faster than n"),
+              _block("Read the"), _block("course page"), _block(", then"), _block("x^2", "formula"), _block("is shown."),
+              _block("Next.")]
+    paragraphs = [_WordParagraph(_letters_of("Intro."), None, 0),
+                  _WordParagraph(_letters_of("SUP_REAL: O(n2) real superscript run."), "SUP_REAL: O(n^2) real superscript run.", 0),
+                  _WordParagraph(_letters_of("SUP_POWER: 2n grows faster than n3."), "SUP_POWER: 2^n grows faster than n^3.", 0),
+                  _WordParagraph(_letters_of("Read the course page, then  is shown."), None, 0),    # the equation is not run text
+                  _WordParagraph(_letters_of("Next."), None, 0)]
+    out = _join_paragraphs(blocks, paragraphs)
     assert [b.text for b in out] == ["Intro.", "SUP_REAL: O(n^2) real superscript run.",
-                                     "SUP_POWER: 2^n grows faster than n^3.", "Next."]
+                                     "SUP_POWER: 2^n grows faster than n^3.",
+                                     "Read the course page, then x^2 is shown.", "Next."]
+    assert out[3].extra == {"inline_latex": ["x^2"], "formula_from": "omml"}    # the LaTeX is kept beside the text
+
+
+def test_paragraphs_already_in_one_block_and_headings_are_left_alone():
+    blocks = [_block("Arrays", "heading"), _block("Arrays store items."), _block("A second line.")]
+    paragraphs = [_WordParagraph(_letters_of("Arrays"), None, 0), _WordParagraph(_letters_of("Arrays store items."), None, 0),
+                  _WordParagraph(_letters_of("A second line."), None, 0)]
+    assert _join_paragraphs(blocks, paragraphs) == blocks
+
+
+def test_an_equation_in_a_paragraph_with_a_superscript_is_kept():
+    blocks = [_block("Memory grows as 2"), _block("n"), _block("while the cost is"), _block("a+b", "formula"),
+              _block("overall."), _block("Next.")]
+    paragraphs = [_WordParagraph(_letters_of("Memory grows as 2n while the cost is  overall."),
+                   f"Memory grows as 2^n while the cost is {_EQUATION} overall.", 0),
+                  _WordParagraph(_letters_of("Next."), None, 0)]
+    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == [
+        "Memory grows as 2^n while the cost is a + b overall.", "Next."]
+
+
+def test_a_paragraph_that_starts_with_an_equation_is_joined():
+    blocks = [_block("Intro."), _block("E=mc^{2}", "formula"), _block("links energy and mass."), _block("Next.")]
+    paragraphs = [_WordParagraph(_letters_of("Intro."), None, 0), _WordParagraph(_letters_of(" links energy and mass."), None, 1),
+                  _WordParagraph(_letters_of("Next."), None, 0)]
+    out = _join_paragraphs(blocks, paragraphs)
+    assert [(b.kind, b.text) for b in out] == [("paragraph", "Intro."),
+                                               ("paragraph", "E = mc^2 links energy and mass."),
+                                               ("paragraph", "Next.")]
+
+
+def test_a_display_equation_is_not_pulled_into_the_paragraph_after_it():
+    blocks = [_block("x^{2}", "formula"), _block("Then the text goes on.")]
+    paragraphs = [_WordParagraph(_letters_of("Then the text goes on."), None, 0)]      # Word: no equation at its start
+    assert _join_paragraphs(blocks, paragraphs) == blocks
+
+
+def test_a_sentence_that_ends_with_an_equation_keeps_it_and_its_full_stop():
+    blocks = [_block("The mean of"), _block("a+b", "formula"), _block("is"), _block(r"\frac{a+b}{2}", "formula"),
+              _block("Next.")]                     # Docling's last piece "." had no letters: the cleaner dropped it
+    paragraphs = [_WordParagraph(_letters_of("The mean of  is ."), f"The mean of {_EQUATION} is {_EQUATION}.", 0, 1),
+                  _WordParagraph(_letters_of("Next."))]
+    out = _join_paragraphs(blocks, paragraphs)
+    assert [b.text for b in out] == ["The mean of a + b is (a + b)/2.", "Next."]
+    assert out[0].extra["inline_latex"] == ["a+b", r"\frac{a+b}{2}"]
+
+
+def test_a_display_equation_is_not_pulled_into_the_paragraph_before_it():
+    blocks = [_block("The average is:"), _block("x^{2}", "formula"), _block("Then the text goes on.")]
+    paragraphs = [_WordParagraph(_letters_of("The average is:")), _WordParagraph(_letters_of("Then the text goes on."))]
+    assert _join_paragraphs(blocks, paragraphs) == blocks
+
+
+def test_when_equations_do_not_pair_up_the_pieces_are_joined_and_nothing_is_lost():
+    blocks = [_block("Cost is"), _block("a+b", "formula"), _block("or"), _block("c", "formula"), _block("in total.")]
+    paragraphs = [_WordParagraph(_letters_of("Cost is  or  in total."), f"Cost is {_EQUATION} or in total.", 0)]   # one mark, two
+    assert [b.text for b in _join_paragraphs(blocks, paragraphs)] == ["Cost is a + b or c in total."]
+
+
+_MATH = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+
+
+def _equation(paragraph, omml):
+    """A real Word equation (OMML) at the end of the paragraph, like Insert > Equation."""
+    paragraph._p.append(parse_xml(f"<m:oMath {_MATH}>{omml}</m:oMath>"))
+
+
+_A_PLUS_B = "<m:r><m:t>a+b</m:t></m:r>"
+_E_MC2 = ("<m:r><m:t>E=m</m:t></m:r><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e>"
+          "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>")
+
+
+def test_word_equations_stay_in_their_sentence(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Equations", 1)
+        p = doc.add_paragraph("Memory grows as 2")
+        p.add_run("n").font.superscript = True
+        p.add_run(" while the cost is ")
+        _equation(p, _A_PLUS_B)
+        p.add_run(" overall.")
+        p = doc.add_paragraph()
+        _equation(p, _E_MC2)
+        p.add_run(" links energy and mass.")
+        p = doc.add_paragraph("The total is ")
+        _equation(p, _A_PLUS_B)
+        p.add_run(".")
+        doc.add_paragraph("A plain line.")
+    blocks = process(make_docx(build=build), "w25", "c1").parsed.blocks
+    sup, lead, tail, plain = [b.text for b in blocks[-4:]]
+    assert sup == "Memory grows as 2^n while the cost is a + b overall."
+    assert lead.endswith(" links energy and mass.") and "mc^2" in lead and "$" not in lead
+    assert tail == "The total is a + b."
+    assert plain == "A plain line."
+    assert blocks[-2].extra["inline_latex"] == ["a+b"] and blocks[-2].extra["formula_from"] == "omml"
+
+
+def test_a_display_equation_is_a_formula_block_in_plain_notation_with_its_latex(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Equations", 1)
+        doc.add_paragraph("The average is:")
+        p = doc.add_paragraph()
+        p._p.append(parse_xml(f"<m:oMathPara {_MATH}><m:oMath><m:f><m:num>{_A_PLUS_B}</m:num>"
+                              f"<m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara>"))
+        doc.add_paragraph("The text goes on.")
+    blocks = process(make_docx(build=build), "w26", "c1").parsed.blocks
+    formula = next(b for b in blocks if b.kind == "formula")
+    assert formula.text == "(a + b)/2"
+    assert formula.extra["formula_from"] == "omml" and "frac" in formula.extra["latex"]
+    assert [b.text for b in blocks if b.kind == "paragraph"] == ["The average is:", "The text goes on."]
+
+
+_OLE_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+           'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" '
+           'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+
+
+def _ole_object(prog_id, n=1, preview_rid=None):
+    """An embedded object the way Word stores one (w:object with o:OLEObject), without its binary part; with
+    preview_rid, its preview picture (v:imagedata) is that image part."""
+    preview = f'<v:imagedata r:id="{preview_rid}" o:title=""/>' if preview_rid else ""
+    return (f'<w:r {_OLE_NS}><w:object><v:shape id="_x0000_i10{n:02d}" style="width:150pt;height:45pt">{preview}'
+            f'</v:shape><o:OLEObject Type="Embed" ProgID="{prog_id}" ShapeID="_x0000_i10{n:02d}" '
+            f'DrawAspect="Content" ObjectID="_10{n:02d}"/></w:object></w:r>')
+
+
+def test_old_equation_objects_are_found_and_other_objects_are_not(make_docx):
+    def build(doc):
+        doc.add_paragraph("Before.")
+        for n, prog_id in enumerate(["Equation.3", "Equation.DSMT4", "Excel.Sheet.12"], start=1):
+            doc.add_paragraph()._p.append(parse_xml(_ole_object(prog_id, n)))
+    equations, _ = find_old_equations(Document(make_docx(build=build)))
+    assert [(e.after, e.inline, e.preview) for e in equations] == [("before", False, None)] * 2
+
+
+class _FakeMathpix:
+    """Stands in for Mathpix: answers every picture with the same LaTeX and counts the pictures it was sent."""
+    name = "fake-mathpix"
+
+    def __init__(self, latex=r"\pi r^{2}", error=None):
+        self.latex, self.error, self.sent = latex, error, 0
+
+    def read(self, png):
+        assert png.startswith(b"\x89PNG")                     # Mathpix is always sent a PNG
+        self.sent += 1
+        if self.error:
+            raise self.error
+        return self.latex
+
+
+def _old_equation_file(make_docx, tmp_path, inline=False):
+    preview = _text_picture(tmp_path / "preview.png", ["A = pi r^2"])
+    def build(doc):
+        doc.add_heading("Circles", 1)
+        rid, _ = doc.part.get_or_add_image(str(preview))
+        if inline:
+            p = doc.add_paragraph("The area is ")
+            p._p.append(parse_xml(_ole_object("Equation.3", 1, rid)))
+            p.add_run(" for any circle.")
+        else:
+            doc.add_paragraph("The area of a circle is:")
+            doc.add_paragraph()._p.append(parse_xml(_ole_object("Equation.3", 1, rid)))
+        doc.add_paragraph("The text goes on after the equation.")
+    return make_docx(build=build)
+
+
+def test_an_old_equation_is_read_with_mathpix_and_becomes_a_formula_block(make_docx, data_dir, word_tokens,
+                                                                           tmp_path, monkeypatch):
+    reader = _FakeMathpix()
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: reader)
+    path = _old_equation_file(make_docx, tmp_path)
+    result = process(path, "w29", "c1")
+    assert (result.status, result.warnings) == ("ok", [])
+    blocks = [b for b in result.parsed.blocks if b.kind != "heading"]
+    assert [(b.kind, b.text) for b in blocks] == [("paragraph", "The area of a circle is:"), ("formula", "πr^2"),
+                                                  ("paragraph", "The text goes on after the equation.")]
+    assert blocks[1].extra == {"latex": r"\pi r^{2}", "formula_from": "mathpix"}   # its [Figure] is gone too
+    process(path, "w30", "c1")
+    assert reader.sent == 1                                   # the answer is kept: a file is paid for once
+
+
+def test_an_inline_old_equation_goes_right_after_its_sentence(make_docx, data_dir, word_tokens, tmp_path,
+                                                              monkeypatch):
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: _FakeMathpix())
+    result = process(_old_equation_file(make_docx, tmp_path, inline=True), "w31", "c1")
+    blocks = [(b.kind, b.text) for b in result.parsed.blocks if b.kind != "heading"]
+    assert blocks == [("paragraph", "The area is for any circle."), ("formula", "πr^2"),
+                      ("paragraph", "The text goes on after the equation.")]
+
+
+def test_an_old_equation_mathpix_cannot_read_keeps_its_picture_and_tells_the_teacher(make_docx, data_dir,
+                                                                                      word_tokens, tmp_path,
+                                                                                      monkeypatch):
+    reader = _FakeMathpix(error=NotAFormula("no single formula"))
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: reader)
+    result = process(_old_equation_file(make_docx, tmp_path), "w32", "c1")
+    assert (result.status, result.warnings) == ("degraded", [messages.old_equations(1)])
+    assert [b.kind for b in result.parsed.blocks].count("figure") == 1 and reader.sent == 1
+
+
+def test_without_mathpix_an_old_equation_is_not_sent_and_the_teacher_is_told(make_docx, data_dir, word_tokens,
+                                                                             tmp_path, monkeypatch):
+    monkeypatch.setattr("app.ingestion.loaders.docx.formula_reader", lambda: None)     # FORMULA_OCR off: default
+    result = process(_old_equation_file(make_docx, tmp_path), "w33", "c1")
+    assert (result.status, result.warnings) == ("degraded", [messages.old_equations(1)])
+
+
+def test_a_file_with_an_old_equation_tells_the_teacher(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Old equations", 1)
+        doc.add_paragraph("The area of a circle is:")
+        doc.add_paragraph()._p.append(parse_xml(_ole_object("Equation.3")))
+        doc.add_paragraph("The text goes on after the equation.")
+    result = process(make_docx(build=build), "w27", "c1")
+    assert result.status == "degraded"
+    assert result.warnings == [messages.old_equations(1)]
+    assert [b.text for b in result.parsed.blocks if b.kind == "paragraph"] == [
+        "The area of a circle is:", "The text goes on after the equation."]
+
+
+def test_a_file_without_old_equations_has_no_such_warning(make_docx, data_dir, word_tokens):
+    result = process(make_docx(build=_lecture), "w28", "c1")
+    assert (result.status, result.warnings) == ("ok", [])
+
+
+def test_formatted_table_cells_repeated_after_the_table_are_dropped():
+    def block(ref, text, kind="paragraph"):
+        return Block(seq=0, kind=kind, text=text, heading_path=["t"], loc=Location(), extra={"ref": ref})
+    blocks = [block("#/tables/0", "| **Name** | **Marks** |", "table"), block("#/texts/1", "Name"),
+              block("#/texts/2", "Marks"), block("#/texts/3", "After the table.")]
+    out = _drop_table_echoes(blocks, {"#/texts/1", "#/texts/2"})
+    assert [b.text for b in out] == ["| **Name** | **Marks** |", "After the table."]
+
+
+def test_a_bold_label_stays_in_its_sentence_and_table_cells_are_not_repeated(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Report", 1)
+        table = doc.add_table(rows=2, cols=2)
+        for cell, text in zip(table.rows[0].cells, ("Name", "Marks")):
+            cell.paragraphs[0].add_run(text).bold = True
+        table.rows[1].cells[0].text, table.rows[1].cells[1].text = "Ali", "90"
+        p = doc.add_paragraph()
+        p.add_run("Funding:").bold = True
+        p.add_run(" None.")
+        doc.add_paragraph("End of report.")
+    blocks = process(make_docx(build=build), "w24", "c1").parsed.blocks
+    texts = [b.text for b in blocks if b.kind != "table"]
+    assert "Funding: None." in texts and "End of report." in texts
+    assert "Name" not in texts and "Marks" not in texts            # only inside the table block
 
 
 def test_a_file_of_headings_only_gets_one_chunk_of_its_headings(make_docx, data_dir, word_tokens):

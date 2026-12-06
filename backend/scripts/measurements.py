@@ -179,6 +179,8 @@ def _tool(span: StageSpan, from_cache: bool | None, docling_version: str, chunke
         reader, calls = span.details.get("reader", "off"), span.details.get("api_calls", 0)
         if reader == "off":
             return "none (FORMULA_OCR off)"
+        if reader == "omml":                              # PPTX/DOCX equations: the file's own math, no API, no cache
+            return "OMML in the file"
         return f"{reader} v3/text API" if calls else f"{reader} answers from cache"
     if span.stage == "chunk":
         return chunker or "chunker"

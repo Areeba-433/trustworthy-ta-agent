@@ -11,7 +11,7 @@ from PIL import Image
 from app.ingestion import messages
 from app.ingestion.contract import Block, Location
 from app.ingestion.mathpix import FormulaReadError, NotAFormula, ReaderUnavailable
-from app.ingestion.pdf_formulas import _settled, read_formulas
+from app.ingestion.pdf_formulas import _read, _settled, read_cached, read_formulas
 from app.ingestion.pdf_math import UNNAMED
 from conftest import write_pdf
 
@@ -202,3 +202,12 @@ def test_pieces_whose_answer_read_as_one_does_not_match_keep_their_texts(tmp_pat
     blocks, doc = _pieces([("S = 1", _TOP), ("1 - A", _BOTTOM)])
     out, _ = read_formulas(blocks, doc, _page(tmp_path, FRACTION), FakeReader(r"5=\frac{1}{1-A}"))
     assert out == blocks                     # each piece alone has no stacked parts: it is not sent
+
+
+def test_read_cached_asks_once_per_picture_and_the_old_private_name_still_works(data_dir):
+    """The DOCX loader (PR #25) imports it: the same picture is never paid for twice, whatever file it came from."""
+    reader = FakeReader(r"x^{2}")
+    assert read_cached(reader, b"png bytes") == (r"x^{2}", False)
+    assert read_cached(reader, b"png bytes") == (r"x^{2}", True)
+    assert len(reader.pictures) == 1
+    assert _read is read_cached
