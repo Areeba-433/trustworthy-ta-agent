@@ -35,6 +35,8 @@ class FileStorage(Protocol):
 
     def exists(self, key: str) -> bool: ...
 
+    def local_path(self, key: str) -> Path: ...
+
 
 class LocalFileStorage:
     """Stores files in a folder. Used for development and the demo."""
@@ -66,6 +68,11 @@ class LocalFileStorage:
             self.delete(key)                          # never leave a half-written file
             raise
         return StoredFile(size_bytes=size, sha256=digest.hexdigest())
+
+    def local_path(self, key: str) -> Path:
+        """Where the file is on this machine: the ingestion pipeline reads files from disk. (An S3 storage would
+        download the file to a temporary folder here.)"""
+        return self._path(key)
 
     def delete(self, key: str) -> None:
         """Remove the file, then every folder above it that is now empty. Missing is fine."""
