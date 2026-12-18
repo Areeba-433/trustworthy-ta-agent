@@ -5,8 +5,10 @@
 Docling reads the text; python-docx reads the facts Docling misses (styles, fonts, hidden runs, content
 controls), and docx_flowchart.py reads shapes and arrows. The rules run in this order:
 
- 0. _drop_table_echoes the words of formatted table cells, which Docling repeats after the table, are left out
- 1. _drop_word_extras  the table of contents and the cover page are left out
+ 0. _drop_table_echoes the words of formatted table cells, which Docling repeats after the table, and a table
+                       nested in a cell, which it repeats as a table of its own, are left out
+ 1. _drop_word_extras  the table of contents (a content control or a TOC field, with its "Contents" title) and
+                       the cover page are left out
  2. _drop_hidden_text  text set to Hidden in Word is left out
  3. _mark_code         runs of monospace paragraphs become one code block, with Word's exact spacing
  4. _join_paragraphs   a paragraph Docling cut at a link, a bold word or an equation is one block again;
@@ -58,6 +60,8 @@ logger = logging.getLogger("tta.ingestion")
 _W = {"w": nsmap["w"]}
 _TOC_STYLE = re.compile(r"toc (heading|\d)")                   # Word's names: "TOC Heading", "toc 1" ... "toc 9"
 _SKIPPED_PARTS = {"Table of Contents", "Cover Pages"}          # Word content controls that are not course content
+_FIELD_CHAR, _FIELD_CODE = qn("w:fldChar"), qn("w:instrText")
+_TOC_TITLE_WORDS = 4                        # "Contents", "Table of Contents": the short line just before a TOC field
 _P, _RUN, _HIDDEN = qn("w:p"), qn("w:r"), f'{qn("w:rPr")}/{qn("w:vanish")}'
 _RUN_FONT, _RUN_STYLE = f'{qn("w:rPr")}/{qn("w:rFonts")}', f'{qn("w:rPr")}/{qn("w:rStyle")}'
 
@@ -277,6 +281,7 @@ def _word_facts(path: Path) -> _WordFacts:
             code.append(list(lines))
         lines.clear()
 
+    toc_field = set(_toc_field_paragraphs(word.element.body))   # kept in a set, so the same elements come back
     # body.iter() reaches every paragraph, also inside content controls and tables.
     # word.paragraphs returns only the top-level ones and misses the table of contents and cover page.
     for element in word.element.body.iter(_P, qn("w:tbl")):
@@ -289,7 +294,8 @@ def _word_facts(path: Path) -> _WordFacts:
         if text:
             if style_name == "caption":
                 captions[text] += 1
-            elif _TOC_STYLE.fullmatch(style_name) or _doc_parts(element) & _SKIPPED_PARTS:
+            elif (_TOC_STYLE.fullmatch(style_name) or _doc_parts(element) & _SKIPPED_PARTS
+                  or element in toc_field):
                 skipped[text] += 1
             if any(_is_hidden(run) for run in _own_runs(element)):
                 visible[text] = _norm(_run_text(element, keep_hidden=False))
@@ -340,6 +346,40 @@ def _word_facts(path: Path) -> _WordFacts:
     old_equations, pictures = find_old_equations(word)
     return _WordFacts(captions=captions, skipped=skipped, visible=visible, code=code, titles=titles,
                       paragraphs=paragraphs, old_equations=tuple(old_equations), pictures_expected=pictures)
+
+
+def _toc_field_paragraphs(body) -> list:
+    """The paragraphs of a table of contents made as a Word field (a plain TOC field, not inside a content
+    control, which _doc_parts() finds): its entries, from the field's start to its end, and the short title line
+    just before it ("Contents"). A field never updated in Word has no entries, but its title is still found."""
+    found: list = []
+    depth = 0                               # open fields: the TOC field itself and the PAGEREF links inside it
+    last_text = None                        # the last paragraph with words before the field
+    for paragraph in body.iter(_P):
+        if _doc_parts(paragraph) & _SKIPPED_PARTS:
+            continue                        # a content control's table of contents: already left out
+        words = _norm(_run_text(paragraph, keep_hidden=True))
+        inside = depth > 0                  # the field started in an earlier paragraph: this is an entry
+        for node in paragraph.iter(_FIELD_CHAR, _FIELD_CODE):
+            if node.tag == _FIELD_CODE:
+                if depth == 0 and (node.text or "").strip().upper().startswith("TOC"):
+                    depth, inside = 1, True
+                    if last_text is not None and _is_toc_title(last_text):
+                        found.append(last_text)
+            elif depth:
+                kind = node.get(qn("w:fldCharType"))
+                depth += 1 if kind == "begin" else -1 if kind == "end" else 0
+        if words and inside:
+            found.append(paragraph)
+        elif words:
+            last_text = paragraph
+    return found
+
+
+def _is_toc_title(paragraph) -> bool:
+    """A short line that does not end like a sentence: "Contents", "Table of Contents"."""
+    text = _norm(_run_text(paragraph, keep_hidden=True))
+    return 0 < len(text.split()) <= _TOC_TITLE_WORDS and not text.endswith((".", ":", ";", ","))
 
 
 def _drop_word_extras(blocks: list[Block], skipped: Counter[str]) -> list[Block]:
@@ -594,9 +634,10 @@ def _docling_images(doc: DoclingDocument) -> dict[int, object]:
 
 
 def _table_cell_refs(doc: DoclingDocument) -> set[str]:
-    """Ids of the texts Docling keeps under a table: the formatted words of a cell, already in the table."""
+    """Ids of what Docling keeps under a table and is already in the table's text: the formatted words of a cell,
+    and a table nested in a cell (its words are in the outer table's cell)."""
     refs: set[str] = set()
-    for item in doc.texts:
+    for item in [*doc.texts, *doc.tables]:
         node = item
         while node.parent is not None:
             node = node.parent.resolve(doc)
@@ -608,8 +649,9 @@ def _table_cell_refs(doc: DoclingDocument) -> set[str]:
 
 def _drop_table_echoes(blocks: list[Block], cell_refs: set[str]) -> list[Block]:
     """Docling keeps a formatted cell (bold "S1H1") both in the table and as a text under it, so the cell's
-    words came out again as paragraphs after the table. The table block already holds them."""
-    return [b for b in blocks if b.kind in ("table", "figure") or b.extra.get("ref") not in cell_refs]
+    words came out again as paragraphs after the table. A table nested in a cell came out a second time as a
+    table of its own. The outer table block already holds both."""
+    return [b for b in blocks if b.kind == "figure" or b.extra.get("ref") not in cell_refs]
 
 
 def _mark_captions(blocks: list[Block], captions: Counter[str]) -> list[Block]:
