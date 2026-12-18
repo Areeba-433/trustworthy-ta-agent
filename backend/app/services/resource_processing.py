@@ -4,6 +4,9 @@ process_resource() - M2: turn one uploaded course file into chunks (and, later, 
     UPLOADED --(claimed)--> PROCESSING --> READY   chunk_count set; status_message = the loader's warnings, if any
                                        \\-> FAILED  status_message = the loader's message for the teacher
 
+A FAILED (or never processed UPLOADED) file can be claimed again: the teacher's "try again" route. A file left
+PROCESSING by a server restart is set to FAILED at the next start (reset_interrupted), so it can be retried.
+
 It runs after the upload request has answered (FastAPI background task), so the teacher never waits for
 Docling. The status change from UPLOADED (or FAILED, to try again) to PROCESSING is one UPDATE, so the same
 file is never processed twice at once, and delete() refuses a file while it is PROCESSING.
@@ -77,6 +80,31 @@ def process_resource(
         db.rollback()
         logger.exception("processing failed outside the pipeline: resource=%s", resource_id)
         return _mark_failed(db, resource_id)
+    finally:
+        db.close()
+
+
+def reset_interrupted(session_factory: Callable[[], Session] = SessionLocal) -> int:
+    """At server start: no job survives a restart, so a file still PROCESSING was interrupted. It becomes FAILED,
+    with a message telling the teacher to try again. Returns how many; never raises (the server must start)."""
+    db = session_factory()
+    try:
+        count = (
+            db.query(CourseResource)
+            .filter(CourseResource.status == ResourceStatus.PROCESSING)
+            .update(
+                {CourseResource.status: ResourceStatus.FAILED, CourseResource.status_message: messages.INTERRUPTED},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        if count:
+            logger.warning("%d resource(s) were interrupted by a restart and set to FAILED", count)
+        return count
+    except Exception:
+        db.rollback()
+        logger.exception("could not reset interrupted resources")
+        return 0
     finally:
         db.close()
 

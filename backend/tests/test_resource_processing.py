@@ -18,8 +18,8 @@ from app.models.teaching_assistant import TeachingAssistant
 from app.schemas.course import CourseCreate
 from app.services.course_service import CourseService
 from app.services.file_storage import LocalFileStorage
-from app.services.resource_processing import process_resource
-from app.services.resource_service import ResourceService
+from app.services.resource_processing import process_resource, reset_interrupted
+from app.services.resource_service import ResourceNotRetryableError, ResourceService
 
 TEACHER = uuid.uuid4()
 
@@ -135,3 +135,37 @@ def test_a_file_deleted_before_processing_is_skipped(sessions, storage, uploaded
     calls = []
     assert process_resource(uploaded, sessions, storage, run=fake_run(calls=calls)) is None
     assert calls == [] and row(sessions, uploaded) is None
+
+
+def set_status(sessions, resource_id, status):
+    db = sessions()
+    db.get(CourseResource, resource_id).status = status
+    db.commit()
+    db.close()
+
+
+def test_a_file_left_processing_by_a_restart_becomes_failed_and_can_be_retried(sessions, storage, uploaded):
+    set_status(sessions, uploaded, ResourceStatus.PROCESSING)
+    assert reset_interrupted(sessions) == 1
+    assert row(sessions, uploaded) == (ResourceStatus.FAILED, messages.INTERRUPTED, None)
+    assert process_resource(uploaded, sessions, storage, run=fake_run(chunks=3)) == ResourceStatus.READY
+
+
+def test_reset_leaves_other_files_alone(sessions, uploaded):
+    assert reset_interrupted(sessions) == 0
+    assert row(sessions, uploaded)[0] == ResourceStatus.UPLOADED
+
+
+@pytest.mark.parametrize("status, allowed", [(ResourceStatus.FAILED, True), (ResourceStatus.UPLOADED, True),
+                                             (ResourceStatus.PROCESSING, False), (ResourceStatus.READY, False)])
+def test_only_a_failed_or_never_processed_file_can_be_retried(sessions, storage, uploaded, status, allowed):
+    set_status(sessions, uploaded, status)
+    db = sessions()
+    course_id = db.get(CourseResource, uploaded).course_id
+    service = ResourceService(db, storage)
+    if allowed:
+        assert service.check_retry(TEACHER, course_id, uploaded).id == uploaded
+    else:
+        with pytest.raises(ResourceNotRetryableError):
+            service.check_retry(TEACHER, course_id, uploaded)
+    db.close()

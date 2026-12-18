@@ -16,6 +16,7 @@ from app.services.resource_service import (
     FileTooLargeError,
     ResourceBusyError,
     ResourceNotFoundError,
+    ResourceNotRetryableError,
     ResourceService,
     UnsupportedFileTypeError,
     allowed_extensions,
@@ -139,6 +140,31 @@ async def get_course_resource(
     except ResourceNotFoundError:
         raise _resource_not_found()
     return success_response("Resource fetched", {"resource": _resource_json(resource)})
+
+
+@router.post("/{course_id}/resources/{resource_id}/process", status_code=status.HTTP_202_ACCEPTED)
+def process_course_resource(
+    course_id: UUID,
+    resource_id: UUID,
+    background: BackgroundTasks,
+    teacher: User = Depends(require_role("TEACHER")),
+    db: Session = Depends(get_db),
+):
+    """Try again: process a FAILED file (or one never processed) once more, in the background."""
+    try:
+        resource = ResourceService(db).check_retry(teacher.id, course_id, resource_id)
+    except CourseNotFoundError:
+        raise _course_not_found()
+    except ResourceNotFoundError:
+        raise _resource_not_found()
+    except ResourceNotRetryableError:
+        raise _error(
+            status.HTTP_409_CONFLICT,
+            "RESOURCE_NOT_RETRYABLE",
+            "This file is being processed or is already ready",
+        )
+    background.add_task(process_resource, resource.id)
+    return success_response("Processing started", {"resource": _resource_json(resource)})
 
 
 @router.delete("/{course_id}/resources/{resource_id}")

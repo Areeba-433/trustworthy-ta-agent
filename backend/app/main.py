@@ -3,6 +3,8 @@ Main FastAPI application entry point.
 """
 
 import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from app.api.v1 import router as api_v1_router
@@ -13,14 +15,25 @@ from app.core.middleware.rate_limit import rate_limit_middleware
 from app.core.middleware.logging import logging_middleware
 from app.core.middleware.security_headers import security_headers_middleware
 from app.core.config import settings
+from app.services.resource_processing import reset_interrupted
 import logging
 
 logging.basicConfig(level=logging.INFO)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # M2: a file left PROCESSING by the last run was interrupted; it becomes FAILED so the teacher can retry it.
+    reset_interrupted()
+    yield
+
+
 # Create FastAPI application
 app = FastAPI(
     title="Trustworthy TA Agent",
     version="1.0.0",
     description="AI-powered educational support system with trustworthiness mechanisms",
+    lifespan=lifespan,
 )
 
 app.middleware("http")(rate_limit_middleware)
