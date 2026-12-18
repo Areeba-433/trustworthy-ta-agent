@@ -88,9 +88,12 @@ def test_student_cannot_upload(as_student):
 
 
 def test_teacher_uploads_file(as_teacher):
-    with patch("app.api.v1.resources.ResourceService") as svc:
-        svc.return_value.upload.return_value = fake_resource()
+    resource = fake_resource()
+    with patch("app.api.v1.resources.ResourceService") as svc, \
+            patch("app.api.v1.resources.process_resource") as process:
+        svc.return_value.upload.return_value = resource
         res = client.post(url(COURSE_ID, "resources"), files=PDF)
+    process.assert_called_once_with(resource.id)       # M2: processed after the answer
     assert res.status_code == 201
     body = res.json()
     assert body["success"] is True
@@ -118,9 +121,11 @@ def test_upload_without_file_is_422(as_teacher):
     ],
 )
 def test_upload_errors(as_teacher, error, status_code, code):
-    with patch("app.api.v1.resources.ResourceService") as svc:
+    with patch("app.api.v1.resources.ResourceService") as svc, \
+            patch("app.api.v1.resources.process_resource") as process:
         svc.return_value.upload.side_effect = error
         res = client.post(url(COURSE_ID, "resources"), files=PDF)
+    process.assert_not_called()                          # nothing stored, nothing to process
     assert res.status_code == status_code
     assert res.json()["detail"]["error"]["code"] == code
 
