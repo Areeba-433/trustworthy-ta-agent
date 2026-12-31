@@ -593,7 +593,7 @@ function QuizResult({ quiz, showAnswers, setShowAnswers, onCopy }) {
           <h2 className="font-heading text-xl font-bold text-slate-800">
             {KIND_LABEL[request.kind]} quiz: {request.topic}
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-500 mt-1 print:hidden">
             {result.questions.length} of {request.count} questions · {request.difficulty} · model {result.model} ·{" "}
             {formatSeconds(timings.llm_seconds)} · {timings.prompt_tokens} tokens in, {timings.output_tokens} out ·
             from {quiz.files.map((f) => f.name).join(", ")}
@@ -723,17 +723,19 @@ function QuestionCard({ number, q, showAnswers }) {
 
       {showAnswers && q.explanation && <p className="mt-2 text-xs text-slate-500">{q.explanation}</p>}
 
-      <div className="mt-3 flex flex-wrap gap-1.5">
-        {q.sources.map((source) => (
-          <span
-            key={source.chunk_id}
-            title={source.text.slice(0, 500)}
-            className="text-xs bg-indigo-50 text-indigo-700 border border-indigo-100 rounded-full px-2.5 py-0.5"
-          >
-            {source.cite} · {source.heading || source.title}
-          </span>
-        ))}
-      </div>
+      {showAnswers && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {q.sources.map((source) => (
+            <span
+              key={source.chunk_id}
+              title={source.text.slice(0, 500)}
+              className="text-xs bg-indigo-50 text-indigo-700 border border-indigo-100 rounded-full px-2.5 py-0.5"
+            >
+              {source.cite} · {source.heading || source.title}
+            </span>
+          ))}
+        </div>
+      )}
     </li>
   );
 }

@@ -13,6 +13,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
       <App />
                 <Toaster
                     position="top-center"
+                    containerClassName="print:hidden"
                     toastOptions={{
                         style: {
                             background: '#fff',
