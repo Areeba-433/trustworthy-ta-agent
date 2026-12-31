@@ -60,6 +60,24 @@ def test_a_search_stays_inside_its_course_and_can_be_kept_to_one_file():
     assert index.search("empty", "pointer", fake, client=client) == []
 
 
+def test_a_search_can_be_kept_to_a_few_files():
+    client, fake = FakeClient(), FakeEmbedder()
+    for rid in ("r1", "r2", "r3"):
+        index.add_document(document(["a pointer stores an address"], resource_id=rid), fake, client)
+    hits = index.search("c1", "pointer", fake, k=10, resource_ids=["r1", "r3"], client=client)
+    assert {h.resource_id for h in hits} == {"r1", "r3"}
+
+
+def test_removing_a_file_deletes_only_its_chunks_and_never_creates_a_collection():
+    client, fake = FakeClient(), FakeEmbedder()
+    index.add_document(document(TEXTS, resource_id="r1"), fake, client)
+    index.add_document(document(TEXTS[:1], resource_id="r2"), fake, client)
+    assert index.remove_document("c1", "r1", client) == 3
+    assert sorted(client.collections["course-c1"].rows) == ["r2:0"]
+    assert index.remove_document("never-indexed", "r9", client) == 0
+    assert "course-never-indexed" not in client.collections
+
+
 def test_collection_names_are_safe_for_chromadb():
     assert index.collection_name("c1") == "course-c1"
     assert index.collection_name("OOP / Fall 2026!") == "course-OOP-Fall-2026"
@@ -76,3 +94,8 @@ def test_the_real_chromadb_stores_and_finds_chunks(tmp_path):
     hits = index.search("c1", "the address stored in a pointer variable", fake, k=2, resource_id="r1", client=client)
     assert (first.embedded, again.kept, again.removed) == (3, 2, 1)
     assert (hits[0].chunk_id, hits[0].cite, hits[0].heading) == ("r1:0", "p. 1", "Chapter 1")
+    index.add_document(document(TEXTS[:1], resource_id="r2"), fake, client)
+    both = index.search("c1", "pointer", fake, k=10, resource_ids=["r1", "r2"], client=client)
+    assert {h.resource_id for h in both} == {"r1", "r2"}
+    assert index.remove_document("c1", "r1", client) == 2
+    assert index.remove_document("nothing-here", "r1", client) == 0

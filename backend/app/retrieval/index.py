@@ -83,18 +83,33 @@ def add_document(chunked: ChunkedDocument, embedder: Embedder, client=None) -> I
 
 
 def search(course_id: str, question: str, embedder: Embedder, k: int = 5, resource_id: str | None = None,
-           client=None) -> list[Hit]:
-    """The k chunks of the course closest to the question (only one file's, when resource_id is given)."""
+           client=None, resource_ids: list[str] | None = None) -> list[Hit]:
+    """The k chunks of the course closest to the question; only one file's (resource_id) or a few files'
+    (resource_ids) when given."""
     collection = _collection(course_id, client)
     if collection.count() == 0:
         return []
-    found = collection.query(query_embeddings=embedder.embed([question]), n_results=k,
-                             where={"resource_id": resource_id} if resource_id else None,
+    files = list(dict.fromkeys(resource_ids or ([resource_id] if resource_id else [])))
+    where = None if not files else {"resource_id": files[0]} if len(files) == 1 else {"resource_id": {"$in": files}}
+    found = collection.query(query_embeddings=embedder.embed([question]), n_results=k, where=where,
                              include=["documents", "metadatas", "distances"])
     return [Hit(chunk_id=cid, resource_id=meta["resource_id"], title=meta["title"], heading=meta["heading"],
                 cite=meta["cite"], text=text, distance=float(distance))
             for cid, text, meta, distance in zip(found["ids"][0], found["documents"][0], found["metadatas"][0],
                                                  found["distances"][0], strict=True)]
+
+
+def remove_document(course_id: str, resource_id: str, client=None) -> int:
+    """Delete one file's chunks from its course's collection (when the teacher deletes the file); how many went.
+    Never creates a collection, and a course with nothing indexed is not an error."""
+    try:
+        collection = (client or _client()).get_collection(collection_name(course_id))
+    except Exception:           # no such collection: nothing of this course was ever indexed
+        return 0
+    ids = collection.get(where={"resource_id": resource_id}, include=[])["ids"]
+    if ids:
+        collection.delete(ids=ids)
+    return len(ids)
 
 
 def _metadata(chunked: ChunkedDocument, chunk: Chunk, fingerprint: str) -> dict:

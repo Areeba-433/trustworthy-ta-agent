@@ -3,6 +3,7 @@
 Counting and embedding use the same model at the same fixed commit, so a chunk of 512 tokens is 512 tokens to
 the embedder too, and nothing is cut off. The model (about 2.3 GB) is downloaded once into the Hugging Face cache.
 """
+import threading
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Protocol
@@ -25,6 +26,7 @@ class BgeM3:
 
     def __init__(self) -> None:
         self._model = None
+        self._lock = threading.Lock()      # the server embeds from background threads: one at a time
 
     def _load(self):
         if self._model is None:
@@ -36,8 +38,9 @@ class BgeM3:
         """One vector per text, scaled to length 1, so the closest chunks are the ones most alike in meaning."""
         if not texts:
             return []
-        vectors = self._load().encode(list(texts), batch_size=BATCH_SIZE, normalize_embeddings=True,
-                                      show_progress_bar=len(texts) > BATCH_SIZE)
+        with self._lock:
+            vectors = self._load().encode(list(texts), batch_size=BATCH_SIZE, normalize_embeddings=True,
+                                          show_progress_bar=len(texts) > BATCH_SIZE)
         return vectors.tolist()
 
 

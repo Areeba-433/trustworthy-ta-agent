@@ -114,3 +114,77 @@ def test_no_material_means_no_call_and_a_reason():
 def test_the_number_of_questions_is_kept_sensible(n):
     with pytest.raises(ValueError):
         make_quiz("pointers", HITS, FakeModel(), n=n)
+
+
+# ---- the other kinds, difficulty and the teacher's instructions ----
+
+def test_the_teachers_choices_reach_the_model_under_the_rules():
+    model = FakeModel(_reply())
+    make_quiz("pointers", HITS, model, n=2, kind="true_false", difficulty="hard",
+              instructions="Focus on const pointers. Use simple English.")
+    system, user, schema = model.calls[0]
+    assert "true or false" in user and "Difficulty: hard (analysis:" in user
+    assert "Teacher's instructions:\nFocus on const pointers. Use simple English." in user
+    assert "never break these rules" in system and '"statement"' in system
+    assert "statement" in schema["properties"]["questions"]["items"]["properties"]
+
+
+def test_no_instructions_says_so():
+    model = FakeModel(_reply())
+    make_quiz("pointers", HITS, model, n=1)
+    assert "Teacher's instructions:\n(none)" in model.calls[0][1]
+
+
+def test_true_false_statements_become_two_option_questions():
+    quiz = make_quiz("pointers", HITS, FakeModel(_reply(
+        {"statement": "A pointer stores the address of a variable.", "answer": True,
+         "explanation": "The material says so.", "sources": [1]},
+        {"statement": "The * operator gives the address of a variable.", "answer": "false",
+         "explanation": "It gives the value stored at the address.", "sources": [2]},
+        {"statement": "No answer here.", "explanation": "x", "sources": [1]},
+    )), n=5, kind="true_false")
+    assert [(q.kind, q.options, q.answer) for q in quiz.questions] == [
+        ("true_false", ("True", "False"), "True"), ("true_false", ("True", "False"), "False")]
+    assert quiz.dropped == ["question 3: answer: Field required"]
+
+
+def test_short_answers_keep_the_model_answer_and_key_points():
+    quiz = make_quiz("pointers", HITS, FakeModel(_reply(
+        {"question": "What does a pointer store?", "model_answer": "The address of a variable.",
+         "key_points": ["- address", " variable "], "sources": [1]},
+        {"question": "What does * give?", "model_answer": "The value at the address.", "key_points": [],
+         "sources": [2]},
+    )), n=5, kind="short_answer")
+    [q] = quiz.questions
+    assert (q.kind, q.answer, q.key_points, q.options) == ("short_answer", "The address of a variable.",
+                                                           ("address", "variable"), ())
+    assert quiz.dropped[0].startswith("question 2: key_points:")
+
+
+def test_fill_in_the_blank_answers_must_come_from_the_cited_material():
+    quiz = make_quiz("pointers", HITS, FakeModel(_reply(
+        {"sentence": "A pointer stores the ______ of a variable.", "answer": "address",
+         "explanation": "Stated in the material.", "sources": [1]},
+        {"sentence": "The * operator gives the ____ stored at the address.", "answer": "number",
+         "explanation": "x", "sources": [2]},
+        {"sentence": "A pointer stores the address of a ____.", "answer": "address", "explanation": "x",
+         "sources": [1]},
+        {"sentence": "A pointer stores ____ the ____ of a variable.", "answer": "address", "explanation": "x",
+         "sources": [1]},
+        {"sentence": "The ____ gives the value stored at the address.", "answer": "star operator in C plus plus",
+         "explanation": "x", "sources": [2]},
+    )), n=5, kind="fill_blank")
+    [q] = quiz.questions
+    assert (q.kind, q.question, q.answer) == ("fill_blank", "A pointer stores the ____ of a variable.", "address")
+    reasons = "\n".join(quiz.dropped)
+    assert 'question 2: the answer "number" is not in the material it cites' in reasons
+    assert "question 3: the sentence already contains the answer" in reasons
+    assert "question 4: sentence: Value error, the sentence must have exactly one blank" in reasons
+    assert "question 5: answer: Value error, the answer is longer than four words" in reasons
+
+
+@pytest.mark.parametrize(("kind", "difficulty", "instructions"),
+                         [("essay", "medium", ""), ("mcq", "extreme", ""), ("mcq", "easy", "x" * 1001)])
+def test_unknown_choices_are_refused(kind, difficulty, instructions):
+    with pytest.raises(ValueError):
+        make_quiz("pointers", HITS, FakeModel(), kind=kind, difficulty=difficulty, instructions=instructions)

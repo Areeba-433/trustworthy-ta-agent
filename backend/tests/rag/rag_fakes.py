@@ -38,7 +38,7 @@ class FakeCollection:
         self.rows = {}          # id -> (vector, document, metadata)
 
     def get(self, where, include):
-        ids = [i for i, (_, _, m) in self.rows.items() if all(m.get(k) == v for k, v in where.items())]
+        ids = [i for i, (_, _, m) in self.rows.items() if _matches(m, where)]
         return {"ids": ids, "metadatas": [self.rows[i][2] for i in ids]}
 
     def delete(self, ids):
@@ -55,7 +55,7 @@ class FakeCollection:
 
     def query(self, query_embeddings, n_results, where, include):
         q = query_embeddings[0]
-        rows = [(i, r) for i, r in self.rows.items() if not where or all(r[2].get(k) == v for k, v in where.items())]
+        rows = [(i, r) for i, r in self.rows.items() if not where or _matches(r[2], where)]
         rows.sort(key=lambda item: 1 - sum(a * b for a, b in zip(q, item[1][0])))
         rows = rows[:n_results]
         return {"ids": [[i for i, _ in rows]], "documents": [[r[1] for _, r in rows]],
@@ -69,6 +69,16 @@ class FakeClient:
 
     def get_or_create_collection(self, name, metadata=None):
         return self.collections.setdefault(name, FakeCollection())
+
+    def get_collection(self, name):
+        if name not in self.collections:
+            raise ValueError(f"Collection {name} does not exist")       # what ChromaDB does
+        return self.collections[name]
+
+
+def _matches(meta, where):
+    """ChromaDB's where: {"key": value} or {"key": {"$in": [values]}}."""
+    return all(meta.get(k) in v["$in"] if isinstance(v, dict) else meta.get(k) == v for k, v in where.items())
 
 
 def document(texts=TEXTS, resource_id="r1", course_id="c1", title="OOP Book"):

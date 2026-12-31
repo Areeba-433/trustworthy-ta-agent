@@ -51,7 +51,7 @@ def test_the_demo_indexes_the_chunks_asks_the_model_and_saves_a_checked_quiz(dem
     [saved] = (out / "check_OOP-Book").glob("quiz-pointer-address-*.json")
     quiz = json.loads(saved.read_text(encoding="utf-8"))
     assert quiz["questions"][0]["sources"][0]["cite"] == "p. 1" and quiz["model"] == "qwen3.5:4b"
-    with (out / "quiz_runs_v1.csv").open(encoding="utf-8-sig") as f:
+    with (out / "quiz_runs_v2.csv").open(encoding="utf-8-sig") as f:
         [row] = list(csv.DictReader(f))
     assert (row["kept"], row["embedded"], row["prompt_tokens"], row["llm_calls"]) == ("1", "3", "600", "1")
 
