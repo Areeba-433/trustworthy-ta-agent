@@ -18,6 +18,7 @@ from app.services.resource_service import (
     FileTooLargeError,
     ResourceBusyError,
     ResourceNotFoundError,
+    ResourceNotRetryableError,
     UnsupportedFileTypeError,
 )
 
@@ -90,10 +91,10 @@ def test_student_cannot_upload(as_student):
 def test_teacher_uploads_file(as_teacher):
     resource = fake_resource()
     with patch("app.api.v1.resources.ResourceService") as svc, \
-            patch("app.api.v1.resources.process_resource") as processing:
+            patch("app.api.v1.resources.process_and_index") as process:
         svc.return_value.upload.return_value = resource
         res = client.post(url(COURSE_ID, "resources"), files=PDF)
-    processing.assert_called_once_with(resource.id)          # ingestion starts after the answer
+    process.assert_called_once_with(resource.id)       # M2: processed after the answer
     assert res.status_code == 201
     body = res.json()
     assert body["success"] is True
@@ -121,9 +122,11 @@ def test_upload_without_file_is_422(as_teacher):
     ],
 )
 def test_upload_errors(as_teacher, error, status_code, code):
-    with patch("app.api.v1.resources.ResourceService") as svc:
+    with patch("app.api.v1.resources.ResourceService") as svc, \
+            patch("app.api.v1.resources.process_and_index") as process:
         svc.return_value.upload.side_effect = error
         res = client.post(url(COURSE_ID, "resources"), files=PDF)
+    process.assert_not_called()                          # nothing stored, nothing to process
     assert res.status_code == status_code
     assert res.json()["detail"]["error"]["code"] == code
 
@@ -154,27 +157,6 @@ def test_teacher_deletes_resource(as_teacher):
     forget.assert_called_once_with(COURSE_ID, resource_id)    # its chunks leave the search index too
 
 
-@pytest.mark.parametrize("state", [ResourceStatus.FAILED, ResourceStatus.UPLOADED, ResourceStatus.PROCESSING])
-def test_teacher_processes_a_file_again(as_teacher, state):
-    resource = fake_resource(status=state)
-    with patch("app.api.v1.resources.ResourceService") as svc, \
-            patch("app.api.v1.resources.process_resource") as processing:
-        svc.return_value.get_for_teacher.return_value = resource
-        res = client.post(url(COURSE_ID, "resources", resource.id, "process"))
-    assert res.status_code == 202
-    processing.assert_called_once_with(resource.id)
-
-
-def test_a_ready_file_is_not_processed_again(as_teacher):
-    resource = fake_resource(status=ResourceStatus.READY)
-    with patch("app.api.v1.resources.ResourceService") as svc, \
-            patch("app.api.v1.resources.process_resource") as processing:
-        svc.return_value.get_for_teacher.return_value = resource
-        res = client.post(url(COURSE_ID, "resources", resource.id, "process"))
-    assert res.status_code == 409 and res.json()["detail"]["error"]["code"] == "ALREADY_READY"
-    assert not processing.called
-
-
 def test_delete_busy_resource_is_409(as_teacher):
     with patch("app.api.v1.resources.ResourceService") as svc, \
             patch("app.api.v1.resources.forget_resource") as forget:
@@ -183,6 +165,38 @@ def test_delete_busy_resource_is_409(as_teacher):
     assert not forget.called
     assert res.status_code == 409
     assert res.json()["detail"]["error"]["code"] == "RESOURCE_BUSY"
+
+
+def test_teacher_retries_a_failed_resource(as_teacher):
+    resource = fake_resource(status=ResourceStatus.FAILED, status_message="We couldn't read this file.")
+    with patch("app.api.v1.resources.ResourceService") as svc, \
+            patch("app.api.v1.resources.process_and_index") as process:
+        svc.return_value.check_retry.return_value = resource
+        res = client.post(url(COURSE_ID, "resources", resource.id, "process"))
+    assert res.status_code == 202
+    process.assert_called_once_with(resource.id)
+
+
+@pytest.mark.parametrize(
+    "error, status_code, code",
+    [
+        (CourseNotFoundError(), 404, "COURSE_NOT_FOUND"),
+        (ResourceNotFoundError(), 404, "RESOURCE_NOT_FOUND"),
+        (ResourceNotRetryableError(), 409, "RESOURCE_NOT_RETRYABLE"),
+    ],
+)
+def test_retry_errors(as_teacher, error, status_code, code):
+    with patch("app.api.v1.resources.ResourceService") as svc, \
+            patch("app.api.v1.resources.process_and_index") as process:
+        svc.return_value.check_retry.side_effect = error
+        res = client.post(url(COURSE_ID, "resources", uuid.uuid4(), "process"))
+    process.assert_not_called()
+    assert res.status_code == status_code
+    assert res.json()["detail"]["error"]["code"] == code
+
+
+def test_student_cannot_retry(as_student):
+    assert client.post(url(COURSE_ID, "resources", uuid.uuid4(), "process")).status_code == 403
 
 
 def test_student_lists_ready_resources(as_student):

@@ -32,6 +32,10 @@ class ResourceNotFoundError(Exception):
     """The resource does not exist in this course."""
 
 
+class ResourceNotRetryableError(Exception):
+    """The resource is being processed or is already ready, so it cannot be processed again."""
+
+
 class UnsupportedFileTypeError(Exception):
     """The file's extension is not one the ingestion pipeline can read."""
 
@@ -167,6 +171,13 @@ class ResourceService:
         )
         if resource is None:
             raise ResourceNotFoundError()
+        return resource
+
+    def check_retry(self, teacher_id: UUID, course_id: UUID, resource_id: UUID) -> CourseResource:
+        """The teacher's own file, if it can be processed again: FAILED, or UPLOADED and never processed."""
+        resource = self.get_for_teacher(teacher_id, course_id, resource_id)
+        if resource.status not in (ResourceStatus.FAILED, ResourceStatus.UPLOADED):
+            raise ResourceNotRetryableError()
         return resource
 
     def delete(self, teacher_id: UUID, course_id: UUID, resource_id: UUID) -> None:
