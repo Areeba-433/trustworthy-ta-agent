@@ -190,6 +190,64 @@ def test_hidden_text_stays_out(make_docx, data_dir, word_tokens):
     assert not any("SECRET" in t or "Whole paragraph hidden" in t for t in texts)
 
 
+def _field_run(kind=None, code=None):
+    """One run of a Word field: its start, separator or end (kind), or its code ("TOC \\o ...")."""
+    inner = f'<w:instrText xml:space="preserve">{code}</w:instrText>' if code else f'<w:fldChar w:fldCharType="{kind}"/>'
+    return parse_xml(f"<w:r {nsdecls('w')}>{inner}</w:r>")
+
+
+def _toc_field(doc, entries=()):
+    """A table of contents the way References > Table of Contents makes one without a content control: a TOC
+    field, with its entries as plain paragraphs (none when the field was never updated)."""
+    first = doc.add_paragraph()
+    for run in (_field_run("begin"), _field_run(code='TOC \\o "1-3" \\h \\z \\u'), _field_run("separate")):
+        first._p.append(run)
+    for entry in entries:
+        doc.add_paragraph(entry)
+    doc.add_paragraph()._p.append(_field_run("end"))
+
+
+def test_a_toc_field_and_its_title_stay_out_of_blocks_and_heading_paths(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_paragraph("Contents", style="Title")
+        _toc_field(doc)                                   # never updated in Word: no entries, only its title
+        doc.add_heading("Arrays", 1)
+        doc.add_paragraph("Arrays store items next to each other.")
+        doc.add_heading("Lists", 1)
+        doc.add_paragraph("Lists link items.")
+    blocks = process(make_docx(build=build), "w34", "c1").parsed.blocks
+    assert "Contents" not in [b.text for b in blocks]
+    assert all("Contents" not in b.heading_path for b in blocks)
+    assert [b.heading_path[1:] for b in blocks if b.kind == "paragraph"] == [["Arrays"], ["Lists"]]
+
+
+def test_the_entries_of_an_updated_toc_field_stay_out(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_paragraph("Table of Contents", style="Title")
+        _toc_field(doc, ["Arrays 1", "Lists 2"])
+        doc.add_heading("Arrays", 1)
+        doc.add_paragraph("Arrays store items next to each other.")
+    texts = [b.text for b in process(make_docx(build=build), "w35", "c1").parsed.blocks]
+    assert texts[-2:] == ["Arrays", "Arrays store items next to each other."]
+    assert not {"Table of Contents", "Arrays 1", "Lists 2"} & set(texts)
+
+
+def test_a_table_nested_in_a_cell_is_not_repeated_as_a_table_of_its_own(make_docx, data_dir, word_tokens):
+    def build(doc):
+        doc.add_heading("Tables", 1)
+        outer = doc.add_table(rows=1, cols=2)
+        outer.cell(0, 0).text = "Outer cell"
+        inner = outer.cell(0, 1).add_table(rows=2, cols=2)
+        for (r, c), text in {(0, 0): "Nested A", (0, 1): "Nested B", (1, 0): "10", (1, 1): "20"}.items():
+            inner.cell(r, c).text = text
+        doc.add_paragraph("After the table.")
+    blocks = process(make_docx(build=build), "w36", "c1").parsed.blocks
+    tables = [b for b in blocks if b.kind == "table"]
+    assert len(tables) == 1
+    assert all(word in tables[0].text for word in ("Outer cell", "Nested A", "Nested B", "10", "20"))
+    assert blocks[-1].text == "After the table."
+
+
 def test_a_real_heading_with_the_same_words_as_a_toc_line_is_kept():
     blocks = [_block("Intro"), _block("Intro", "heading"), _block("Body")]
     kept = _drop_word_extras(blocks, Counter({"Intro": 1}))
