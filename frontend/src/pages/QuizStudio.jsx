@@ -20,6 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { getCourse, getErrorMessage } from "../api/courses.js";
+import { useAuth } from "../context/AuthContext.jsx";
 import { deleteResource, listResources, processResource, uploadResource } from "../api/resources.js";
 import { createQuiz, getQuiz, listQuizzes } from "../api/quizzes.js";
 import Background from "../components/common/Background";
@@ -541,7 +542,7 @@ export default function QuizStudio() {
             )}
 
             {quiz.status === "done" && quiz.result && (
-              <QuizResult quiz={quiz} showAnswers={showAnswers} setShowAnswers={setShowAnswers} onCopy={copyQuiz} />
+              <QuizResult quiz={quiz} course={course} showAnswers={showAnswers} setShowAnswers={setShowAnswers} onCopy={copyQuiz} />
             )}
           </section>
         )}
@@ -583,24 +584,28 @@ export default function QuizStudio() {
   );
 }
 
-function QuizResult({ quiz, showAnswers, setShowAnswers, onCopy }) {
+function QuizResult({ quiz, course, showAnswers, setShowAnswers, onCopy }) {
   const { request, result } = quiz;
   const timings = result.timings || {};
+  const { user } = useAuth();
+  const teacherName = user ? [user.first_name, user.last_name].filter(Boolean).join(" ").trim() : "";
+  const [instructor, setInstructor] = useState("");
+  useEffect(() => {
+    if (teacherName) setInstructor((cur) => cur || teacherName);
+  }, [teacherName]);
+  const [examDate, setExamDate] = useState(new Date().toLocaleDateString());
+  const [examNote, setExamNote] = useState("");
   return (
     <div>
-      <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-5 print:hidden">
         <div>
-          <h2 className="font-heading text-xl font-bold text-slate-800">
-            {KIND_LABEL[request.kind]} quiz: {request.topic}
-          </h2>
-          <p className="text-xs text-slate-500 mt-1 print:hidden">
+          <p className="text-xs text-slate-500">
             {result.questions.length} of {request.count} questions · {request.difficulty} · model {result.model} ·{" "}
-            {formatSeconds(timings.llm_seconds)} · {timings.prompt_tokens} tokens in, {timings.output_tokens} out ·
-            from {quiz.files.map((f) => f.name).join(", ")}
+            {formatSeconds(timings.llm_seconds)} · {timings.prompt_tokens} tokens in, {timings.output_tokens} out
           </p>
           {request.instructions && (
             <p className="text-xs text-slate-500 mt-1">
-              <span className="font-medium">Instructions:</span> {request.instructions}
+              <span className="font-medium">Generated with:</span> {request.instructions}
             </p>
           )}
         </div>
@@ -628,6 +633,34 @@ function QuizResult({ quiz, showAnswers, setShowAnswers, onCopy }) {
             <Printer className="w-4 h-4" /> Print
           </button>
         </div>
+      </div>
+
+      <div className="border-b border-slate-300 pb-4 mb-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-heading text-lg font-bold text-slate-800">
+            {course ? `${course.code ? course.code + ": " : ""}${course.name}` : "Quiz"}
+          </h2>
+          <span className="text-sm text-slate-700">
+            Date:{" "}
+            <input value={examDate} onChange={(e) => setExamDate(e.target.value)}
+              className="border-b border-slate-300 bg-transparent focus:outline-none print:border-0" />
+          </span>
+        </div>
+        <p className="text-sm text-slate-700 mt-2">
+          Instructor:{" "}
+          <input value={instructor} onChange={(e) => setInstructor(e.target.value)} placeholder="name"
+            className="border-b border-slate-300 bg-transparent focus:outline-none print:border-0" />
+        </p>
+        <div className="flex flex-wrap gap-10 text-sm text-slate-700 mt-2">
+          <span>Name: <span className="inline-block border-b border-slate-400 w-48">&nbsp;</span></span>
+          <span>Roll No: <span className="inline-block border-b border-slate-400 w-32">&nbsp;</span></span>
+        </div>
+        <textarea value={examNote} onChange={(e) => setExamNote(e.target.value)} rows={2}
+          placeholder="Instructions for students (optional): time allowed, total marks, attempt all questions..."
+          className="w-full text-sm text-slate-700 bg-transparent border border-slate-200 rounded-lg px-3 py-2 mt-3 print:hidden" />
+        {examNote.trim() && (
+          <p className="hidden print:block text-sm text-slate-700 whitespace-pre-wrap mt-2">{examNote}</p>
+        )}
       </div>
 
       {result.questions.length === 0 && (
