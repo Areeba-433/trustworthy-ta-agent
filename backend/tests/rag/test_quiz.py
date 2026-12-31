@@ -4,7 +4,7 @@ import json
 import pytest
 
 from app.generation.llm import Reply
-from app.generation.quiz import SYSTEM, make_quiz
+from app.generation.quiz import SYSTEM, make_mixed_quiz, make_quiz
 from app.retrieval.index import Hit
 
 HITS = [Hit("r1:3", "r1", "OOP Book", "Pointers", "p. 12", "A pointer stores the address of a variable.", 0.2),
@@ -110,7 +110,7 @@ def test_no_material_means_no_call_and_a_reason():
     assert quiz.questions == [] and model.calls == [] and "no course material" in quiz.dropped[0]
 
 
-@pytest.mark.parametrize("n", [0, 11])
+@pytest.mark.parametrize("n", [0, 16])
 def test_the_number_of_questions_is_kept_sensible(n):
     with pytest.raises(ValueError):
         make_quiz("pointers", HITS, FakeModel(), n=n)
@@ -188,3 +188,27 @@ def test_fill_in_the_blank_answers_must_come_from_the_cited_material():
 def test_unknown_choices_are_refused(kind, difficulty, instructions):
     with pytest.raises(ValueError):
         make_quiz("pointers", HITS, FakeModel(), kind=kind, difficulty=difficulty, instructions=instructions)
+
+
+def _tf(statement="A pointer stores an address.", answer=True, sources=(1,),
+        explanation="The material says a pointer stores an address."):
+    return {"statement": statement, "answer": answer, "explanation": explanation, "sources": list(sources)}
+
+
+def test_a_mixed_quiz_combines_each_type_and_labels_itself_mixed():
+    model = FakeModel(_reply(_q()), json.dumps({"questions": [_tf()]}))
+    quiz = make_mixed_quiz("pointers", HITS, model, [("mcq", 1), ("true_false", 1)])
+    assert quiz.kind == "mixed"
+    assert [q.kind for q in quiz.questions] == ["mcq", "true_false"]
+    assert len(model.calls) == 2                      # one call per type, same material
+    assert len(quiz.replies) == 2
+
+
+def test_a_mixed_quiz_of_one_type_keeps_that_type_as_its_label():
+    quiz = make_mixed_quiz("pointers", HITS, FakeModel(_reply(_q())), [("mcq", 1)])
+    assert quiz.kind == "mcq" and [q.kind for q in quiz.questions] == ["mcq"]
+
+
+def test_a_mixed_quiz_needs_a_type():
+    with pytest.raises(ValueError):
+        make_mixed_quiz("pointers", HITS, FakeModel(), [])

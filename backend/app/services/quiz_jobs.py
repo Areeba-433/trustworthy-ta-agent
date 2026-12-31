@@ -18,8 +18,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.core.config import settings
-from app.generation.llm import LLMError, Ollama
-from app.generation.quiz import make_quiz
+from app.generation.llm import LLMError, get_model
+from app.generation.quiz import make_mixed_quiz
 from app.ingestion.storage import write_text_atomic
 from app.retrieval import index
 from app.retrieval.embedder import get_embedder
@@ -32,7 +32,11 @@ _WRITE = threading.Lock()
 
 def chunks_given(count: int) -> int:
     """How many chunks the model reads: more questions need more material, within the model's context."""
-    return 6 if count <= 6 else 8
+    if count <= 6:
+        return 6
+    if count <= 10:
+        return 8
+    return 12
 
 
 def quizzes_dir(course_id: UUID) -> Path:
@@ -48,7 +52,7 @@ def create_job(course_id: UUID, request: dict, files: list[dict]) -> dict:
     return job
 
 
-def run_job(course_id: UUID, quiz_id: UUID, llm_factory=Ollama, embedder_factory=get_embedder, client=None) -> None:
+def run_job(course_id: UUID, quiz_id: UUID, llm_factory=get_model, embedder_factory=get_embedder, client=None) -> None:
     """Never raises: a failure is saved on the job, in words the teacher can act on."""
     with _ONE_AT_A_TIME:
         job = get_job(course_id, quiz_id)
@@ -57,13 +61,19 @@ def run_job(course_id: UUID, quiz_id: UUID, llm_factory=Ollama, embedder_factory
         _update(course_id, job, status="generating")
         try:
             request = job["request"]
+            if request.get("plan"):                                # per-type counts chosen by the teacher
+                plan = [(part["kind"], part["count"]) for part in request["plan"]]
+            else:                                                  # one count for every selected type
+                kinds = request.get("kinds") or [request["kind"]]
+                plan = [(kind, request["count"]) for kind in kinds]
+            most = max((count for _, count in plan), default=request["count"])
             start = time.perf_counter()
             hits = index.search(str(course_id), request["topic"], embedder_factory(),
-                                k=chunks_given(request["count"]), client=client,
+                                k=chunks_given(most), client=client,
                                 resource_ids=[f["id"] for f in job["files"]])
             search_seconds = time.perf_counter() - start
-            quiz = make_quiz(request["topic"], hits, llm_factory(), n=request["count"], kind=request["kind"],
-                             difficulty=request["difficulty"], instructions=request["instructions"])
+            quiz = make_mixed_quiz(request["topic"], hits, llm_factory(), plan,
+                                   difficulty=request["difficulty"], instructions=request["instructions"])
             result = asdict(quiz)
             result["timings"] = {"search_seconds": round(search_seconds, 3),
                                  "llm_seconds": round(sum(r.seconds for r in quiz.replies), 3),

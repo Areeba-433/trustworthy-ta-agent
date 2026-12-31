@@ -64,6 +64,15 @@ class TeachingAssistantService:
 
     # ---------- read ----------
 
+    def get_by_course(self, course_id: UUID) -> "TeachingAssistant | None":
+        """Fetch a course's TA without an ownership check. The caller MUST have already
+        verified the user may access the course (teacher owns it, or student is enrolled)."""
+        return (
+            self.db.query(TeachingAssistant)
+            .filter(TeachingAssistant.course_id == course_id)
+            .first()
+        )
+
     def get_for_course(self, teacher_id: UUID, course_id: UUID) -> TeachingAssistant:
         self._owned_course(teacher_id, course_id)
         ta = (

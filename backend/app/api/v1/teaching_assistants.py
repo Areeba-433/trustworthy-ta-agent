@@ -4,15 +4,27 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.middleware.auth import get_current_user
 from app.core.rbac import require_role
+from app.generation import chat
+from app.generation.llm import LLMError, get_model
+from app.models.teaching_assistant import TAStatus
 from app.models.user import User
+from app.retrieval.embedder import get_embedder
+from app.retrieval.index import search as search_index
 from app.schemas.auth import error_response, success_response
+from app.schemas.chat import ChatAsk
 from app.schemas.teaching_assistant import TAOut, TAUpdate
+from app.services.course_service import CourseNotFoundError, CourseService
+from app.services.enrollment_service import EnrollmentService, NotEnrolledError
 from app.services.teaching_assistant_service import (
     TAAccessDeniedError,
     TANotFoundError,
     TeachingAssistantService,
 )
+
+# How many retrieved chunks to give the model for one answer.
+_CHAT_K = 6
 
 router = APIRouter(prefix="/courses", tags=["Teaching Assistant"])
 
@@ -67,3 +79,66 @@ async def update_ta(
     except TANotFoundError:
         raise _ta_missing()
     return success_response("Teaching assistant updated", {"ta": _ta_json(ta)})
+
+
+def _ta_not_active() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=error_response("TA_NOT_ACTIVE", "This teaching assistant is not available yet."),
+    )
+
+
+@router.post("/{course_id}/ta/ask")
+async def ask_ta(
+    course_id: UUID,
+    body: ChatAsk,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Answer a question from the course's material, with citations.
+
+    Access: the course's teacher can always ask (preview, any TA status); an enrolled student can ask only
+    when the TA is ACTIVE. The answer is written by the shared model layer (local Ollama by default) from the
+    retrieved chunks alone, so nothing leaves the course's own material.
+    """
+    svc = TeachingAssistantService(db)
+    role = getattr(user.role, "name", None)
+
+    if role == "TEACHER":
+        try:
+            CourseService(db).get_course(user.id, course_id)
+        except CourseNotFoundError:
+            raise _no_access()
+        ta = svc.get_by_course(course_id)
+    elif role == "STUDENT":
+        try:
+            EnrollmentService(db).get_student_course(user.id, course_id)
+        except NotEnrolledError:
+            raise _no_access()
+        ta = svc.get_by_course(course_id)
+        if ta is None or ta.status != TAStatus.ACTIVE:
+            raise _ta_not_active()
+    else:
+        raise _no_access()
+
+    if ta is None:
+        raise _ta_missing()
+
+    history = [(turn.role, turn.content) for turn in (body.history or [])]
+    hits = search_index(str(course_id), body.question, get_embedder(), k=_CHAT_K)
+    try:
+        result = chat.answer_question(body.question, hits, get_model(), history)
+    except LLMError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=error_response("MODEL_UNAVAILABLE", str(error)),
+        )
+
+    sources = [
+        {"chunk_id": h.chunk_id, "cite": h.cite, "title": h.title, "heading": h.heading, "text": h.text}
+        for h in result.sources
+    ]
+    return success_response(
+        "Answer ready",
+        {"answer": result.text, "answered": result.answered, "sources": sources},
+    )

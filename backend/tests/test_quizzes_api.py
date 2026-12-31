@@ -66,9 +66,29 @@ def test_a_teacher_starts_a_quiz_from_every_ready_file():
     assert res.status_code == 202 and res.json()["data"]["quiz"] == job
     course_id, request, used = jobs.create_job.call_args.args
     assert course_id == COURSE_ID
-    assert request == {**BODY, "instructions": "Use C++ examples."}
+    assert request == {**BODY, "instructions": "Use C++ examples.", "kinds": [], "plan": []}
     assert [f["name"] for f in used] == ["a.pdf", "b.pptx"]
     jobs.run_job.assert_called_once_with(COURSE_ID, uuid.UUID(job["id"]))     # written in the background
+
+
+def test_a_teacher_can_set_a_count_per_type():
+    files = [ready_file("a.pdf")]
+    _as("TEACHER", files)
+    job = {"id": str(uuid.uuid4()), "status": "queued"}
+    body = {**BODY, "plan": [{"kind": "mcq", "count": 5}, {"kind": "true_false", "count": 2}]}
+    with patch("app.api.v1.quizzes.CourseService"), patch("app.api.v1.quizzes.quiz_jobs") as jobs:
+        jobs.create_job.return_value = job
+        res = client.post(url(COURSE_ID, "quizzes"), json=body)
+    assert res.status_code == 202
+    _, request, _ = jobs.create_job.call_args.args
+    assert request["plan"] == [{"kind": "mcq", "count": 5}, {"kind": "true_false", "count": 2}]
+
+
+def test_a_plan_with_a_repeated_type_is_422():
+    _as("TEACHER", [ready_file("a.pdf")])
+    body = {**BODY, "plan": [{"kind": "mcq", "count": 3}, {"kind": "mcq", "count": 2}]}
+    with patch("app.api.v1.quizzes.CourseService"):
+        assert client.post(url(COURSE_ID, "quizzes"), json=body).status_code == 422
 
 
 def test_a_quiz_can_use_only_the_chosen_files():
@@ -96,7 +116,7 @@ def test_no_ready_file_means_no_quiz():
     assert not jobs.run_job.called
 
 
-@pytest.mark.parametrize("change", [{"count": 0}, {"count": 11}, {"kind": "essay"}, {"difficulty": "extreme"},
+@pytest.mark.parametrize("change", [{"count": 0}, {"count": 16}, {"kind": "essay"}, {"difficulty": "extreme"},
                                     {"topic": " "}, {"instructions": "x" * 1001}])
 def test_choices_out_of_range_are_422(change):
     _as("TEACHER", [ready_file()])

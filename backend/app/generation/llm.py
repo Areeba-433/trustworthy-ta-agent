@@ -68,3 +68,57 @@ class Ollama:
             raise LLMError(f"Ollama is not running at {self.url}: start the Ollama app, then try again") from error
         except httpx.TimeoutException as error:
             raise LLMError(f"{self.name} took longer than {self._http.timeout.read:.0f} s to answer") from error
+
+
+class OpenAICompatible:
+    """A hosted model behind an OpenAI-compatible API (OpenAI, Groq, or any server exposing
+    /v1/chat/completions). Opt-in: used only when LLM_PROVIDER=api. Course material is sent to this
+    provider, so turn it on only where that is allowed. The key comes from .env (API_KEY), never the repo."""
+
+    def __init__(self, model: str | None = None, base_url: str | None = None, api_key: str | None = None,
+                 timeout: float = 120.0, transport: httpx.BaseTransport | None = None):
+        self.name = model or settings.API_MODEL
+        self.base_url = base_url or settings.API_BASE_URL
+        key = settings.API_KEY if api_key is None else api_key
+        if not key:
+            raise LLMError("no API key: put API_KEY in .env, or set LLM_PROVIDER=ollama to stay on the local model")
+        self._http = httpx.Client(base_url=self.base_url, timeout=timeout,
+                                  headers={"Authorization": f"Bearer {key}"}, transport=transport)
+
+    def chat_json(self, system: str, user: str, schema: dict) -> Reply:
+        messages = [{"role": "system", "content": system + " Respond with a single JSON object."},
+                    {"role": "user", "content": user}]
+        body = {"model": self.name, "temperature": 0.3, "messages": messages,
+                "response_format": {"type": "json_schema",
+                                    "json_schema": {"name": "response", "schema": schema, "strict": False}}}
+        start = time.perf_counter()
+        response = self._post(body)
+        if response.status_code == 400:        # a provider that cannot take a json schema still does json mode
+            body["response_format"] = {"type": "json_object"}
+            response = self._post(body)
+        if response.status_code == 401:
+            raise LLMError("the API rejected the key (401): check API_KEY in .env")
+        if response.status_code != 200:
+            raise LLMError(f"the API answered {response.status_code}: {response.text[:300]}")
+        data = response.json()
+        choice = (data.get("choices") or [{}])[0]
+        usage = data.get("usage", {})
+        return Reply(text=choice.get("message", {}).get("content", "") or "",
+                     model=data.get("model", self.name), seconds=time.perf_counter() - start,
+                     prompt_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0))
+
+    def _post(self, body: dict) -> httpx.Response:
+        try:
+            return self._http.post("/chat/completions", json=body)
+        except httpx.ConnectError as error:
+            raise LLMError(f"could not reach the API at {self.base_url}") from error
+        except httpx.TimeoutException as error:
+            raise LLMError(f"{self.name} took longer than {self._http.timeout.read:.0f} s to answer") from error
+
+
+def get_model() -> ChatModel:
+    """The model the app uses, chosen by settings: local Ollama by default, or the hosted API when
+    LLM_PROVIDER=api. Everything downstream depends only on the ChatModel shape, so nothing else changes."""
+    if settings.LLM_PROVIDER.lower() == "api":
+        return OpenAICompatible()
+    return Ollama()

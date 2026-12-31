@@ -8,6 +8,12 @@ export async function listResources(courseId) {
   return res.data.data.resources;
 }
 
+// An enrolled student's view of a course's files (READY files only, no status details).
+export async function listEnrolledResources(courseId) {
+  const res = await api.get(`/courses/enrolled/${courseId}/resources`);
+  return res.data.data.resources;
+}
+
 export async function uploadResource(courseId, file, onProgress) {
   const form = new FormData();
   form.append("file", file);

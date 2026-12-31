@@ -29,7 +29,7 @@ DIFFICULTIES = {"easy": "recall: definitions and facts the material states direc
                 "medium": "understanding: explain, compare or apply what the material says",
                 "hard": "analysis: reason about code or examples, predict results, or combine two ideas"}
 LETTERS = ("A", "B", "C", "D")
-MAX_QUESTIONS = 10
+MAX_QUESTIONS = 15
 MAX_INSTRUCTIONS = 1000
 BLANK = "____"
 _TRIES = 2                                        # one more call when the reply is not JSON at all
@@ -213,6 +213,27 @@ def make_quiz(topic: str, hits: list[Hit], llm: ChatModel, n: int = 5, kind: str
         return quiz
     quiz.questions, quiz.dropped = _check(items, hits, n, kind)
     return quiz
+
+
+def make_mixed_quiz(topic: str, hits: list[Hit], llm: ChatModel, plan: list[tuple[str, int]],
+                    difficulty: str = "medium", instructions: str = "") -> Quiz:
+    """One quiz with several question types. plan is (kind, count) pairs; each type is written from the SAME
+    retrieved material, then combined, so one retrieval serves them all and every question keeps its own kind."""
+    if not plan:
+        raise ValueError("choose at least one question type")
+    kinds = [kind for kind, _ in plan]
+    if len(set(kinds)) != len(kinds):
+        raise ValueError("each question type can be chosen only once")
+    label = kinds[0] if len(kinds) == 1 else "mixed"
+    combined = Quiz(topic, llm.name, [], material=list(hits), kind=label, difficulty=difficulty,
+                    instructions=instructions.strip())
+    for kind, count in plan:
+        one = make_quiz(topic, hits, llm, n=count, kind=kind, difficulty=difficulty, instructions=instructions)
+        combined.questions.extend(one.questions)
+        combined.dropped.extend(one.dropped)
+        combined.replies.extend(one.replies)
+    return combined
+
 
 
 def _prompt(topic: str, hits: list[Hit], n: int, kind: str = "mcq", difficulty: str = "medium",

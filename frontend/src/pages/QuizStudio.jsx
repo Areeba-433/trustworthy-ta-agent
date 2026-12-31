@@ -38,6 +38,14 @@ const KINDS = [
   { value: "fill_blank", label: "Fill in the blank", hint: "One key term taken out" },
 ];
 const KIND_LABEL = Object.fromEntries(KINDS.map((k) => [k.value, k.label]));
+function kindLabel(request) {
+  const ks = request.plan && request.plan.length
+    ? request.plan.map((p) => p.kind)
+    : request.kinds && request.kinds.length
+      ? request.kinds
+      : [request.kind];
+  return ks.length > 1 ? "Mixed" : KIND_LABEL[ks[0]];
+}
 const DIFFICULTIES = [
   { value: "easy", label: "Easy", hint: "Recall facts and definitions" },
   { value: "medium", label: "Medium", hint: "Explain and apply" },
@@ -64,7 +72,7 @@ function formatSize(bytes) {
 
 function quizAsText(quiz, withAnswers) {
   const result = quiz.result;
-  const lines = [`${KIND_LABEL[quiz.request.kind]} quiz: ${quiz.request.topic}`, ""];
+  const lines = [`${kindLabel(quiz.request)} quiz: ${quiz.request.topic}`, ""];
   result.questions.forEach((q, i) => {
     lines.push(`${i + 1}. ${q.question}`);
     if (q.kind === "mcq") q.options.forEach((o, j) => lines.push(`   ${"ABCD"[j]}. ${o}`));
@@ -89,7 +97,7 @@ export default function QuizStudio() {
   const [selected, setSelected] = useState([]);
   const [uploading, setUploading] = useState(null);
   const [dragging, setDragging] = useState(false);
-  const [form, setForm] = useState({ topic: "", kind: "mcq", count: 5, difficulty: "medium", instructions: "" });
+  const [form, setForm] = useState({ topic: "", kinds: ["mcq"], counts: { mcq: 5 }, difficulty: "medium", instructions: "" });
   const [quiz, setQuiz] = useState(null);
   const [history, setHistory] = useState([]);
   const [starting, setStarting] = useState(false);
@@ -218,7 +226,14 @@ export default function QuizStudio() {
 
   function handleGenerate(event) {
     event.preventDefault();
-    startQuiz({ ...form, count: Number(form.count), resource_ids: selected });
+    startQuiz({
+      topic: form.topic,
+      difficulty: form.difficulty,
+      instructions: form.instructions,
+      kind: form.kinds[0],
+      plan: form.kinds.map((k) => ({ kind: k, count: form.counts[k] ?? 5 })),
+      resource_ids: selected,
+    });
   }
 
   async function openQuiz(id) {
@@ -410,15 +425,24 @@ export default function QuizStudio() {
               className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-200"
             />
 
-            <p className="block text-sm font-medium text-slate-700 mt-5 mb-2">Question type</p>
+            <p className="block text-sm font-medium text-slate-700 mt-5 mb-2">Question types (pick one or more)</p>
             <div className="grid grid-cols-2 gap-2">
               {KINDS.map((kind) => (
                 <button
                   type="button"
                   key={kind.value}
-                  onClick={() => setForm({ ...form, kind: kind.value })}
+                  onClick={() => {
+                    const on = form.kinds.includes(kind.value);
+                    if (on && form.kinds.length === 1) return;
+                    const kinds = on
+                      ? form.kinds.filter((k) => k !== kind.value)
+                      : [...form.kinds, kind.value];
+                    const counts = { ...form.counts };
+                    if (!on && counts[kind.value] == null) counts[kind.value] = 5;
+                    setForm({ ...form, kinds, counts });
+                  }}
                   className={`text-left rounded-xl border px-3 py-2.5 transition-colors ${
-                    form.kind === kind.value
+                    form.kinds.includes(kind.value)
                       ? "border-indigo-400 bg-indigo-50 ring-2 ring-indigo-100"
                       : "border-slate-200 bg-white hover:border-indigo-200"
                   }`}
@@ -431,21 +455,31 @@ export default function QuizStudio() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 mt-5">
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-2" htmlFor="quiz-count">
-                  Number of questions: <span className="text-indigo-600">{form.count}</span>
-                </label>
-                <input
-                  id="quiz-count"
-                  type="range"
-                  min={1}
-                  max={10}
-                  value={form.count}
-                  onChange={(e) => setForm({ ...form, count: Number(e.target.value) })}
-                  className="w-full accent-indigo-600"
-                />
-                <div className="flex justify-between text-xs text-slate-400">
-                  <span>1</span>
-                  <span>10</span>
+                <p className="block text-sm font-medium text-slate-700 mb-2">
+                  Questions per type
+                  <span className="text-slate-400">
+                    {" "}· {form.kinds.reduce((sum, k) => sum + (form.counts[k] ?? 5), 0)} total
+                  </span>
+                </p>
+                <div className="space-y-2">
+                  {form.kinds.map((k) => (
+                    <div key={k} className="flex items-center justify-between gap-3">
+                      <span className="text-sm text-slate-700">{KIND_LABEL[k]}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={form.counts[k] ?? 5}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            counts: { ...form.counts, [k]: Math.max(1, Math.min(15, Number(e.target.value) || 1)) },
+                          })
+                        }
+                        className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-sm text-slate-800 focus:outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                  ))}
                 </div>
               </div>
               <div>
@@ -556,7 +590,7 @@ export default function QuizStudio() {
                 <li key={item.id} className="py-2.5 flex items-center gap-3">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm text-slate-800 truncate">
-                      {KIND_LABEL[item.request.kind]} · {item.request.topic}
+                      {kindLabel(item.request)} · {item.request.topic}
                     </p>
                     <p className="text-xs text-slate-400">
                       {new Date(item.created_at).toLocaleString()} · {item.request.difficulty}
@@ -588,13 +622,17 @@ function QuizResult({ quiz, course, showAnswers, setShowAnswers, onCopy }) {
   const { request, result } = quiz;
   const timings = result.timings || {};
   const { user } = useAuth();
-  const teacherName = user ? [user.first_name, user.last_name].filter(Boolean).join(" ").trim() : "";
+  const who = user?.profile || user || {};
+  const teacherName = [who.first_name, who.last_name].filter(Boolean).join(" ").trim();
   const [instructor, setInstructor] = useState("");
   useEffect(() => {
     if (teacherName) setInstructor((cur) => cur || teacherName);
   }, [teacherName]);
   const [examDate, setExamDate] = useState(new Date().toLocaleDateString());
   const [examNote, setExamNote] = useState("");
+  const [edits, setEdits] = useState({});
+  const setEdit = (i, field, value) => setEdits((prev) => ({ ...prev, [i]: { ...prev[i], [field]: value } }));
+  const totalMarks = result.questions.reduce((sum, _q, i) => sum + (Number(edits[i]?.marks) || 0), 0);
   return (
     <div>
       <div className="flex flex-wrap items-start justify-between gap-3 mb-5 print:hidden">
@@ -655,6 +693,9 @@ function QuizResult({ quiz, course, showAnswers, setShowAnswers, onCopy }) {
           <span>Name: <span className="inline-block border-b border-slate-400 w-48">&nbsp;</span></span>
           <span>Roll No: <span className="inline-block border-b border-slate-400 w-32">&nbsp;</span></span>
         </div>
+        {totalMarks > 0 && (
+          <p className="text-sm font-medium text-slate-700 mt-2">Total marks: {totalMarks}</p>
+        )}
         <textarea value={examNote} onChange={(e) => setExamNote(e.target.value)} rows={2}
           placeholder="Instructions for students (optional): time allowed, total marks, attempt all questions..."
           className="w-full text-sm text-slate-700 bg-transparent border border-slate-200 rounded-lg px-3 py-2 mt-3 print:hidden" />
@@ -669,7 +710,14 @@ function QuizResult({ quiz, course, showAnswers, setShowAnswers, onCopy }) {
 
       <ol className="space-y-4">
         {result.questions.map((q, i) => (
-          <QuestionCard key={i} number={i + 1} q={q} showAnswers={showAnswers} />
+          <QuestionCard
+            key={i}
+            number={i + 1}
+            q={q}
+            showAnswers={showAnswers}
+            edit={edits[i] || {}}
+            onEdit={(field, value) => setEdit(i, field, value)}
+          />
         ))}
       </ol>
 
@@ -689,14 +737,38 @@ function QuizResult({ quiz, course, showAnswers, setShowAnswers, onCopy }) {
   );
 }
 
-function QuestionCard({ number, q, showAnswers }) {
+function QuestionCard({ number, q, showAnswers, edit, onEdit }) {
   const correct = (value) => showAnswers && value === q.answer;
   return (
     <li className="bg-white border border-slate-100 rounded-2xl p-4 break-inside-avoid">
-      <p className="text-sm font-medium text-slate-800">
-        <span className="text-indigo-600 mr-1">{number}.</span>
-        {q.kind === "fill_blank" ? <Blank sentence={q.question} /> : q.question}
-      </p>
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-sm font-medium text-slate-800 flex-1">
+          <span className="text-indigo-600 mr-1">{number}.</span>
+          {q.kind === "fill_blank" ? (
+            <Blank sentence={q.question} />
+          ) : (
+            <span
+              contentEditable
+              suppressContentEditableWarning
+              onBlur={(e) => onEdit("question", e.currentTarget.textContent)}
+              className="rounded px-0.5 outline-none focus:bg-amber-50 print:focus:bg-transparent"
+            >
+              {edit.question ?? q.question}
+            </span>
+          )}
+        </p>
+        <span className="text-xs text-slate-500 whitespace-nowrap print:text-slate-700">
+          (
+          <input
+            type="text"
+            value={edit.marks ?? ""}
+            onChange={(e) => onEdit("marks", e.target.value)}
+            placeholder="—"
+            className="w-7 text-center border-b border-slate-300 bg-transparent focus:outline-none print:border-0"
+          />{" "}
+          marks)
+        </span>
+      </div>
 
       {q.kind === "mcq" && (
         <ul className="mt-3 space-y-1.5">
