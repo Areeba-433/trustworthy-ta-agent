@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { ArrowLeft, BookOpen, Hash, Calendar, Bot } from "lucide-react";
+import { ArrowLeft, BookOpen, Hash, Calendar, Bot, Sparkles } from "lucide-react";
 import {
   getCourse,
   getEnrolledCourse,
@@ -180,6 +180,16 @@ export default function CourseDetails() {
   initialTa={course.ta ?? null}
 />
               </div>
+
+              {!isStudent && (
+                <Link
+                  to={`/courses/${courseId}/quiz`}
+                  className="mt-4 flex items-center justify-center gap-2 w-full py-3 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-indigo-600 to-blue-600 shadow-lg shadow-indigo-500/25 hover:shadow-indigo-500/40 transition-shadow"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  Quiz studio: upload files and generate a quiz
+                </Link>
+              )}
             </div>
           </motion.div>
         )}

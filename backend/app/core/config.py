@@ -59,6 +59,19 @@ class Settings(BaseSettings):
     FORMULA_OCR: str = os.getenv("FORMULA_OCR", "off")
     MATHPIX_APP_ID: str = os.getenv("MATHPIX_APP_ID", "")
     MATHPIX_APP_KEY: str = os.getenv("MATHPIX_APP_KEY", "")
+    # Retrieval and generation: local models only, so no course material leaves the machine.
+    CHROMA_DIR: str = os.getenv("CHROMA_DIR", "data/chroma")
+    OLLAMA_URL: str = os.getenv("OLLAMA_URL", "http://localhost:11434")
+    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
+    OLLAMA_NUM_CTX: int = int(os.getenv("OLLAMA_NUM_CTX", 8192))    # tokens the model reads: prompt + answer
+    OLLAMA_THINK: bool = os.getenv("OLLAMA_THINK", "false").lower() == "true"
+    # The model backend: "ollama" (local, the default - no course material leaves the machine) or "api" (an
+    # OpenAI-compatible service such as OpenAI or Groq - faster, but material is sent to it; turn on only where
+    # that is allowed). The key lives in .env only, never in the code or the repo.
+    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "ollama")
+    API_BASE_URL: str = os.getenv("API_BASE_URL", "https://api.openai.com/v1")
+    API_MODEL: str = os.getenv("API_MODEL", "gpt-4o-mini")
+    API_KEY: str = os.getenv("API_KEY", "")
 
 # Create a single instance of settings
 settings = Settings()

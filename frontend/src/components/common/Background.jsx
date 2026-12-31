@@ -11,7 +11,7 @@ const floatingIcons = [
 
 export default function Background() {
     return (
-        <div className="fixed inset-0 -z-10 overflow-hidden bg-slate-50">
+        <div className="fixed inset-0 -z-10 overflow-hidden bg-slate-50 print:hidden">
             <div className="absolute top-[-10%] left-[-5%] w-[500px] h-[500px] bg-indigo-200/50 rounded-full blur-[100px] animate-blob" />
             <div className="absolute bottom-[-10%] right-[-5%] w-[450px] h-[450px] bg-amber-200/40 rounded-full blur-[100px] animate-blob animation-delay-2000" />
             <div className="absolute top-[30%] right-[10%] w-[350px] h-[350px] bg-emerald-200/40 rounded-full blur-[100px] animate-blob animation-delay-4000" />

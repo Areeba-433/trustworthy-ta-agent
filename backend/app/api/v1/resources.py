@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -10,12 +10,14 @@ from app.schemas.auth import error_response, success_response
 from app.schemas.course_resource import ResourceOut, StudentResourceOut
 from app.services.course_service import CourseNotFoundError
 from app.services.enrollment_service import NotEnrolledError
+from app.services.resource_processing import forget_resource, process_and_index
 from app.services.resource_service import (
     DuplicateResourceError,
     EmptyFileError,
     FileTooLargeError,
     ResourceBusyError,
     ResourceNotFoundError,
+    ResourceNotRetryableError,
     ResourceService,
     UnsupportedFileTypeError,
     allowed_extensions,
@@ -74,6 +76,7 @@ async def list_enrolled_course_resources(
 @router.post("/{course_id}/resources", status_code=status.HTTP_201_CREATED)
 def upload_resource(
     course_id: UUID,
+    background: BackgroundTasks,
     file: UploadFile = File(...),
     teacher: User = Depends(require_role("TEACHER")),
     db: Session = Depends(get_db),
@@ -102,6 +105,9 @@ def upload_resource(
             "DUPLICATE_RESOURCE",
             "This file has already been uploaded to this course",
         )
+    # M2: processed after this answer is sent (UPLOADED -> PROCESSING -> READY or FAILED);
+    # the teacher's list shows the new status when it is done.
+    background.add_task(process_and_index, resource.id)
     return success_response("Resource uploaded", {"resource": _resource_json(resource)})
 
 
@@ -136,6 +142,31 @@ async def get_course_resource(
     return success_response("Resource fetched", {"resource": _resource_json(resource)})
 
 
+@router.post("/{course_id}/resources/{resource_id}/process", status_code=status.HTTP_202_ACCEPTED)
+def process_course_resource(
+    course_id: UUID,
+    resource_id: UUID,
+    background: BackgroundTasks,
+    teacher: User = Depends(require_role("TEACHER")),
+    db: Session = Depends(get_db),
+):
+    """Try again: process a FAILED file (or one never processed) once more, in the background."""
+    try:
+        resource = ResourceService(db).check_retry(teacher.id, course_id, resource_id)
+    except CourseNotFoundError:
+        raise _course_not_found()
+    except ResourceNotFoundError:
+        raise _resource_not_found()
+    except ResourceNotRetryableError:
+        raise _error(
+            status.HTTP_409_CONFLICT,
+            "RESOURCE_NOT_RETRYABLE",
+            "This file is being processed or is already ready",
+        )
+    background.add_task(process_and_index, resource.id)
+    return success_response("Processing started", {"resource": _resource_json(resource)})
+
+
 @router.delete("/{course_id}/resources/{resource_id}")
 def delete_course_resource(
     course_id: UUID,
@@ -155,4 +186,5 @@ def delete_course_resource(
             "RESOURCE_BUSY",
             "This file is being processed. Try again when processing has finished.",
         )
+    forget_resource(course_id, resource_id)
     return success_response("Resource deleted")

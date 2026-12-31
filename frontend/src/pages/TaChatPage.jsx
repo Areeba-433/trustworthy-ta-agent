@@ -1,12 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
+  AlertCircle,
   ArrowLeft,
   Bot,
-  MessageSquare,
-  Sparkles,
+  FileText,
+  Loader2,
   Lock,
+  Send,
+  Sparkles,
 } from "lucide-react";
 import Background from "../components/common/Background";
 import Logo from "../components/common/Logo";
@@ -16,8 +19,12 @@ import {
   getErrorMessage,
   isUnauthorized,
 } from "../api/courses.js";
+import { askTa } from "../api/ta.js";
+import { listEnrolledResources, listResources } from "../api/resources.js";
 import { userService } from "../services/user";
 import "./courses.css";
+
+const MAX_HISTORY = 6; // recent turns sent back for context
 
 export default function TaChatPage() {
   const { courseId } = useParams();
@@ -71,14 +78,14 @@ export default function TaChatPage() {
   const ta = course?.ta;
   const taName = ta?.name || "your Teaching Assistant";
 
-  // Access rule: teacher always, student only when ACTIVE.
+  // Access rule: teacher always (preview), student only when ACTIVE.
   const taActive = ta?.status === "ACTIVE";
   const canChat = !!ta && (taActive || !isStudent);
 
   return (
     <div className="min-h-screen px-4 py-12 relative">
       <Background />
-      <div className="max-w-3xl mx-auto">
+      <div className="max-w-5xl mx-auto">
         <motion.div
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -126,7 +133,8 @@ export default function TaChatPage() {
                 {taName}
               </h1>
               <p className="text-sm text-slate-500 mt-1">
-                Chat with your AI Teaching Assistant about this course.
+                Ask about this course. Answers come only from the material your
+                teacher uploaded, with sources you can check.
               </p>
             </motion.div>
 
@@ -151,7 +159,7 @@ export default function TaChatPage() {
               </motion.div>
             )}
 
-            {/* TA exists but not active, and viewer is a student */}
+            {/* TA exists but not available, and viewer is a student */}
             {ta && !canChat && (
               <motion.div
                 initial={{ opacity: 0, y: 30 }}
@@ -175,67 +183,14 @@ export default function TaChatPage() {
               </motion.div>
             )}
 
-            {/* Ready (coming-soon for now) */}
+            {/* Ready: the chat */}
             {canChat && (
-              <motion.div
-                initial={{ opacity: 0, y: 30 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  delay: 0.15,
-                  duration: 0.5,
-                  ease: [0.22, 1, 0.36, 1],
-                }}
-                className="edu-card rounded-3xl overflow-hidden"
-              >
-                <div className="h-20 bg-gradient-to-br from-indigo-500 via-blue-500 to-indigo-400 relative">
-                  <div
-                    className="absolute inset-0 opacity-20"
-                    style={{
-                      backgroundImage:
-                        "radial-gradient(circle at 20% 50%, white 1px, transparent 1px)",
-                      backgroundSize: "24px 24px",
-                    }}
-                  />
-                </div>
-
-                <div className="px-8 py-10 text-center">
-                  <div className="w-16 h-16 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center mx-auto mb-5">
-                    <MessageSquare className="w-8 h-8 text-indigo-500" />
-                  </div>
-                  <h2 className="font-heading text-2xl font-bold text-slate-800 mb-2 flex items-center justify-center gap-2">
-                    <Sparkles className="w-5 h-5 text-indigo-400" />
-                    Coming soon
-                  </h2>
-                  <p className="text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
-                    You will soon be able to chat directly with{" "}
-                    <span className="text-slate-700 font-medium">
-                      {taName}
-                    </span>{" "}
-                    about this course — ask questions, get explanations, and
-                    practise problems based on the material your teacher has
-                    uploaded.
-                  </p>
-
-                  <div className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto text-left">
-                    <Feature
-                      title="Ask questions"
-                      body="Get instant answers about lecture topics."
-                    />
-                    <Feature
-                      title="Explanations"
-                      body="Step-by-step help on assignments and problems."
-                    />
-                    <Feature
-                      title="Course material"
-                      body="Answers grounded in your course content."
-                    />
-                  </div>
-
-                  <p className="text-xs text-slate-400 mt-8">
-                    This feature is under development. Check back soon.
-                  </p>
-                </div>
-              </motion.div>
+              <ChatView
+                courseId={courseId}
+                taName={taName}
+                isStudent={isStudent}
+                taStatus={ta.status}
+              />
             )}
           </>
         )}
@@ -244,11 +199,295 @@ export default function TaChatPage() {
   );
 }
 
-function Feature({ title, body }) {
+function ChatView({ courseId, taName, isStudent, taStatus }) {
+  const [materials, setMaterials] = useState(null); // null = loading
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const threadRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = isStudent ? listEnrolledResources : listResources;
+    load(courseId)
+      .then((rows) => {
+        if (!cancelled) setMaterials(rows || []);
+      })
+      .catch(() => {
+        if (!cancelled) setMaterials([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId, isStudent]);
+
+  useEffect(() => {
+    threadRef.current?.scrollTo({
+      top: threadRef.current.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [messages, sending]);
+
+  async function send(text) {
+    const question = (text ?? input).trim();
+    if (!question || sending) return;
+    const history = messages
+      .filter((m) => !m.error)
+      .slice(-MAX_HISTORY)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    setMessages((prev) => [...prev, { role: "user", content: question }]);
+    setInput("");
+    setSending(true);
+    try {
+      const data = await askTa(courseId, question, history);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: data.answer,
+          answered: data.answered,
+          sources: data.sources || [],
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          error: true,
+          content: isUnauthorized(err)
+            ? "Your session expired. Please log in again, then ask once more."
+            : getErrorMessage(err),
+        },
+      ]);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function onKeyDown(e) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  }
+
+  const examples = [
+    "Summarise the main ideas in the material.",
+    "Explain this topic with an example.",
+    "Give me a worked example from the notes.",
+  ];
+
   return (
-    <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4">
-      <p className="font-heading text-sm font-bold text-slate-800">{title}</p>
-      <p className="text-xs text-slate-500 mt-1 leading-relaxed">{body}</p>
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* chat */}
+      <section className="lg:col-span-2 edu-card rounded-3xl flex flex-col overflow-hidden">
+        {!isStudent && taStatus !== "ACTIVE" && (
+          <div className="bg-amber-50 border-b border-amber-100 px-5 py-2.5 text-xs text-amber-800 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            Preview mode — students can&apos;t see this yet (status:{" "}
+            {taStatus.toLowerCase()}). Activate the assistant from the course
+            page to make it live.
+          </div>
+        )}
+
+        <div
+          ref={threadRef}
+          className="flex-1 overflow-y-auto px-5 py-6 space-y-4"
+          style={{ maxHeight: "60vh", minHeight: "320px" }}
+        >
+          {messages.length === 0 && !sending && (
+            <div className="text-center py-10">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center mx-auto mb-4">
+                <Sparkles className="w-7 h-7 text-indigo-500" />
+              </div>
+              <p className="text-sm text-slate-600 font-medium">
+                Ask {taName} anything about this course.
+              </p>
+              <p className="text-xs text-slate-400 mt-1 mb-5">
+                Every answer is drawn from the uploaded material and shows its
+                sources.
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {examples.map((ex) => (
+                  <button
+                    key={ex}
+                    type="button"
+                    onClick={() => send(ex)}
+                    className="text-xs bg-white border border-slate-200 rounded-full px-3 py-1.5 text-slate-600 hover:border-indigo-300 hover:text-indigo-600 transition-colors"
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {messages.map((m, i) => (
+            <Message key={i} message={m} />
+          ))}
+
+          {sending && (
+            <div className="flex items-center gap-2 text-sm text-slate-500">
+              <Bot className="w-5 h-5 text-indigo-400" />
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="w-4 h-4 animate-spin" /> Thinking…
+              </span>
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            send();
+          }}
+          className="border-t border-slate-100 p-3 flex items-end gap-2"
+        >
+          <textarea
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder="Ask a question about the course…"
+            className="flex-1 resize-none rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-200 max-h-32"
+          />
+          <button
+            type="submit"
+            disabled={!input.trim() || sending}
+            className="shrink-0 h-11 w-11 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 text-white flex items-center justify-center shadow-lg shadow-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed"
+            aria-label="Send"
+          >
+            {sending ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : (
+              <Send className="w-5 h-5" />
+            )}
+          </button>
+        </form>
+      </section>
+
+      {/* materials */}
+      <aside className="edu-card rounded-3xl p-5 h-fit">
+        <h3 className="font-heading text-sm font-semibold text-slate-800 mb-1">
+          Course material
+        </h3>
+        <p className="text-xs text-slate-500 mb-4">
+          The assistant answers only from these files.
+        </p>
+        {materials === null ? (
+          <div className="flex items-center gap-2 text-xs text-slate-400 py-4">
+            <Loader2 className="w-4 h-4 animate-spin" /> Loading files…
+          </div>
+        ) : materials.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4">
+            No files have been uploaded for this course yet.
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {materials.map((f) => (
+              <li
+                key={f.id}
+                className="flex items-center gap-2.5 bg-white border border-slate-100 rounded-xl px-3 py-2"
+              >
+                <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                <span
+                  className="text-xs text-slate-700 truncate"
+                  title={f.original_name}
+                >
+                  {f.original_name}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </aside>
     </div>
   );
+}
+
+function Message({ message }) {
+  const isUser = message.role === "user";
+  if (isUser) {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-indigo-600 text-white px-4 py-2.5 text-sm whitespace-pre-wrap">
+          {message.content}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex gap-2.5">
+      <div className="w-8 h-8 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
+        <Bot className="w-4 h-4 text-indigo-500" />
+      </div>
+      <div className="max-w-[85%]">
+        <div
+          className={`rounded-2xl rounded-tl-sm px-4 py-2.5 text-sm border ${
+            message.error
+              ? "bg-red-50 border-red-100 text-red-700"
+              : message.answered === false
+              ? "bg-amber-50 border-amber-100 text-amber-900"
+              : "bg-white border-slate-100 text-slate-800"
+          }`}
+        >
+          <RichText text={message.content} />
+        </div>
+        {message.sources?.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {message.sources.map((s) => (
+              <span
+                key={s.chunk_id}
+                title={s.text?.slice(0, 500)}
+                className="text-xs bg-indigo-50 text-indigo-700 border border-indigo-100 rounded-full px-2.5 py-0.5"
+              >
+                {s.cite}
+                {s.heading || s.title ? ` · ${s.heading || s.title}` : ""}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Renders an answer, turning ```fenced``` blocks into monospace code boxes that keep
+// their line breaks and indentation. Prose keeps its newlines too.
+function RichText({ text }) {
+  if (!text) return null;
+  const parts = [];
+  const fence = /```[a-zA-Z0-9+#.-]*\n?([\s\S]*?)```/g;
+  let last = 0;
+  let key = 0;
+  let m;
+  while ((m = fence.exec(text)) !== null) {
+    if (m.index > last) {
+      parts.push(
+        <span key={key++} className="whitespace-pre-wrap">
+          {text.slice(last, m.index)}
+        </span>
+      );
+    }
+    parts.push(
+      <pre
+        key={key++}
+        className="my-2 bg-slate-900 text-slate-100 rounded-xl p-3 text-xs overflow-x-auto whitespace-pre font-mono"
+      >
+        <code>{m[1].replace(/\n$/, "")}</code>
+      </pre>
+    );
+    last = fence.lastIndex;
+  }
+  if (last < text.length) {
+    parts.push(
+      <span key={key++} className="whitespace-pre-wrap">
+        {text.slice(last)}
+      </span>
+    );
+  }
+  return <>{parts}</>;
 }
