@@ -2,6 +2,7 @@
 Email service for sending emails.
 """
 
+import html
 import logging
 import smtplib
 from email.mime.text import MIMEText
@@ -67,3 +68,38 @@ def send_password_reset_email(to_email: str, token: str):
     """
     
     return send_email(to_email, "Password Reset Request", html_content)
+
+def _one_line(text: str) -> str:
+    """Join all whitespace into single spaces, so no line break can reach an email header."""
+    return " ".join(text.split())
+
+
+def send_announcement_email(
+    to_email: str, course_name: str, title: str, body: str, course_url: str,
+    updated: bool = False,
+) -> bool:
+    """Send one course announcement to one student.
+
+    The teacher's words are escaped, so they show as plain text and cannot add
+    HTML or links to the email; line breaks in the message are kept.
+    """
+    course = html.escape(course_name)
+    heading = html.escape(title)
+    message = html.escape(body).replace("\r\n", "\n").replace("\n", "<br>")
+    link = html.escape(course_url, quote=True)
+    intro = "Updated announcement in" if updated else "New announcement in"
+
+    html_content = f"""
+    <html>
+        <body>
+            <p style="color:#555">{intro} {course}</p>
+            <h2>{heading}</h2>
+            <p>{message}</p>
+            <p><a href="{link}">Open the course</a></p>
+            <p style="color:#888;font-size:12px">You get this email because you are enrolled in this course.</p>
+        </body>
+    </html>
+    """
+
+    subject = _one_line(f"[{course_name}] {title}")
+    return send_email(to_email, subject, html_content)
