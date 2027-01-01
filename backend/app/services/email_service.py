@@ -126,3 +126,35 @@ def send_material_email(to_email: str, course_name: str, file_name: str, course_
 
     subject = _one_line(f"[{course_name}] New material: {file_name}")
     return send_email(to_email, subject, html_content)
+
+
+def send_deadline_reminder_email(
+    to_email: str, course_name: str, title: str, kind: str, due_text: str,
+    description, course_url: str,
+) -> bool:
+    """Remind one student that a deadline is close. The teacher's words are escaped
+    and the subject is kept to one line."""
+    course = html.escape(course_name)
+    heading = html.escape(title)
+    what = html.escape(kind.capitalize())
+    when = html.escape(due_text)
+    details = ""
+    if description:
+        details = "<p>" + html.escape(description).replace("\r\n", "\n").replace("\n", "<br>") + "</p>"
+    link = html.escape(course_url, quote=True)
+
+    html_content = f"""
+    <html>
+        <body>
+            <p style="color:#555">Reminder from {course}</p>
+            <h2>{heading}</h2>
+            <p><strong>{what}</strong> due <strong>{when}</strong></p>
+            {details}
+            <p><a href="{link}">Open the course</a></p>
+            <p style="color:#888;font-size:12px">You get this email because you are enrolled in this course.</p>
+        </body>
+    </html>
+    """
+
+    subject = _one_line(f"[{course_name}] Reminder: {title} is due {due_text}")
+    return send_email(to_email, subject, html_content)

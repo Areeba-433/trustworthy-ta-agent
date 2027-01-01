@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     # TA question log: students' questions and answers are kept this many days,
     # then deleted at server start.
     TA_LOG_RETENTION_DAYS: int = int(os.getenv("TA_LOG_RETENTION_DAYS", 180))
+
+    # Deadline reminders: each enrolled student is emailed once, this many hours before
+    # a deadline. The server checks every REMINDER_CHECK_MINUTES (0 turns the check off).
+    DEADLINE_REMINDER_HOURS: int = int(os.getenv("DEADLINE_REMINDER_HOURS", 24))
+    REMINDER_CHECK_MINUTES: int = int(os.getenv("REMINDER_CHECK_MINUTES", 10))
+    # Dates in emails are shown in this time zone; the database keeps UTC.
+    APP_TIMEZONE: str = os.getenv("APP_TIMEZONE", "Asia/Karachi")
     # Ingestion
     INGESTION_DATA_DIR: str = os.getenv("INGESTION_DATA_DIR", "data/ingestion")
     INGESTION_MAX_FILE_MB: int = int(os.getenv("INGESTION_MAX_FILE_MB", 50))

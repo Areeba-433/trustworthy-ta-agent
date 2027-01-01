@@ -2,8 +2,9 @@
 Main FastAPI application entry point.
 """
 
+import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -17,6 +18,7 @@ from app.core.middleware.security_headers import security_headers_middleware
 from app.core.config import settings
 from app.services.resource_processing import reset_interrupted
 from app.services.ta_question_service import delete_old_questions
+from app.services.deadline_reminders import reminder_loop
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -28,7 +30,16 @@ async def lifespan(app: FastAPI):
     reset_interrupted()
     # TA question log: questions older than TA_LOG_RETENTION_DAYS (180) are deleted.
     delete_old_questions()
+    # Deadline reminders: checked every REMINDER_CHECK_MINUTES while the server runs
+    # (not during the test suite, and off when the setting is 0).
+    reminders = None
+    if settings.REMINDER_CHECK_MINUTES > 0 and os.getenv("TESTING") != "true":
+        reminders = asyncio.create_task(reminder_loop())
     yield
+    if reminders is not None:
+        reminders.cancel()
+        with suppress(asyncio.CancelledError):
+            await reminders
 
 
 # Create FastAPI application
