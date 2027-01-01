@@ -10,6 +10,7 @@ LIMITS = {
     "/api/v1/auth/login":           (5,   60),
     "/api/v1/auth/register":        (3, 3600),
     "/api/v1/auth/forgot-password": (3, 3600),
+    "/api/v1/auth/resend-verification": (3, 3600),
 }
 DEFAULT_AUTH   = (100, 60)
 DEFAULT_UNAUTH = (20,  60)

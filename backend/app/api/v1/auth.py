@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field, validator
 from typing import Optional
+import logging
 import re
 from datetime import datetime, timezone
 
@@ -38,6 +39,17 @@ from app.schemas.auth import LoginRequest, success_response, error_response, For
 # costs the same Argon2 verify as a real one - response time cannot be used
 # to enumerate valid identifiers.
 _DUMMY_PASSWORD_HASH = get_password_hash("dummy-password-for-timing-safety-only")
+
+logger = logging.getLogger(__name__)
+
+REGISTERED_MESSAGE = "Registration successful! Please check your email to verify your account."
+EMAIL_NOT_SENT_MESSAGE = (
+    "Your account was created, but we couldn't send the verification email. "
+    "Please use 'Resend verification email' in a few minutes."
+)
+RESEND_MESSAGE = (
+    "If an unverified account with this email exists, a new verification email has been sent."
+)
 
 # ============================================================
 # Pydantic Schemas (Registration)
@@ -86,6 +98,31 @@ class VerifyEmailResponse(BaseModel):
 
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
+
+
+class ResendVerificationRequest(BaseModel):
+    """Request body for sending the verification email again."""
+    email: EmailStr
+
+
+def _issue_verification_token(db: Session, user: User) -> str:
+    """Make a new verification token for the user and return the raw token.
+
+    Old unused tokens are deleted first, so only the newest link works.
+    """
+    db.query(EmailVerificationToken).filter(
+        EmailVerificationToken.user_id == user.id,
+        EmailVerificationToken.used_at.is_(None),
+    ).delete(synchronize_session=False)
+
+    raw_token = generate_verification_token()
+    db.add(EmailVerificationToken(
+        user_id=user.id,
+        token_hash=hash_token(raw_token),
+        expires_at=get_token_expiry(),
+    ))
+    db.commit()
+    return raw_token
 
 
 @router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
@@ -177,28 +214,23 @@ async def register(
     db.refresh(user)
 
     # 7. Generate verification token
-    raw_token = generate_verification_token()
-    token_hash = hash_token(raw_token)
-    expires_at = get_token_expiry()
+    raw_token = _issue_verification_token(db, user)
 
-    verification = EmailVerificationToken(
-        user_id=user.id,
-        token_hash=token_hash,
-        expires_at=expires_at
-    )
-    db.add(verification)
-    db.commit()
-
-    # 8. Send verification email (don't fail registration if email fails)
-    send_verification_email(user.email, raw_token)
+    # 8. Send verification email. The account stays even if sending fails (the user
+    #    can ask for a new email with /auth/resend-verification), but we say so
+    #    honestly instead of telling them to check an inbox that will stay empty.
+    email_sent = bool(send_verification_email(user.email, raw_token))
+    if not email_sent:
+        logger.warning("register: verification email to user %s could not be sent", user.id)
 
     return RegisterResponse(
         success=True,
-        message="Registration successful! Please check your email to verify your account.",
+        message=REGISTERED_MESSAGE if email_sent else EMAIL_NOT_SENT_MESSAGE,
         data={
             "user_id": str(user.id),
             "email": user.email,
-            "username": user.username
+            "username": user.username,
+            "verification_email_sent": email_sent,
         }
     )
 
@@ -284,6 +316,21 @@ async def verify_email(
         success=True,
         message="Email verified successfully! You can now log in."
     )
+
+
+@router.post("/resend-verification")
+async def resend_verification(data: ResendVerificationRequest, db: Session = Depends(get_db)):
+    """Send a new verification email (the first one failed, got lost or expired).
+
+    Always gives the same answer, whether or not the email is registered or already
+    verified, so this route cannot be used to find out who has an account.
+    """
+    user = db.query(User).filter(User.email == data.email).first()
+    if user is not None and user.is_active and not user.is_verified:
+        raw_token = _issue_verification_token(db, user)
+        if not send_verification_email(user.email, raw_token):
+            logger.warning("resend-verification: email to user %s could not be sent", user.id)
+    return success_response(RESEND_MESSAGE)
 
 
 # ============================================================
