@@ -2,6 +2,7 @@ import os
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from datetime import datetime, timedelta, timezone
+from app.core.config import settings
 from app.core.security import decode_token
 
 _store: dict = {}
@@ -39,13 +40,34 @@ def _clean_store(key: str, window: int):
         del _store[k]
 
 
+def _limits_off() -> bool:
+    """Limits are skipped only when the server itself runs the test suite (TESTING=true,
+    set in tests/conftest.py). Never because of anything in the request: a header such
+    as x-test-suite could be sent by anyone."""
+    return os.getenv("TESTING") == "true"
+
+
+def client_ip(request: Request) -> str:
+    """The address the limits are counted for.
+
+    By default the connection's own address. X-Forwarded-For is read only when
+    TRUST_PROXY_HEADERS is on, and then its LAST entry: the one our own proxy added.
+    Earlier entries are written by the client and could be anything.
+    """
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if hops:
+            return hops[-1]
+    return request.client.host if request.client else "unknown"
+
+
 async def rate_limit_middleware(request: Request, call_next):
-    # Bypass rate limiting during test executions
-    if os.getenv("TESTING") == "true" or request.headers.get("x-test-suite") == "true":
+    if _limits_off():
         return await call_next(request)
 
     path = request.url.path
-    ip   = request.headers.get("X-Forwarded-For", request.client.host).split(",")[0].strip()
+    ip   = client_ip(request)
     key  = f"{ip}:{path}"
 
     authenticated        = _is_valid_token(request)
