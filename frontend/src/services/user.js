@@ -1,4 +1,5 @@
-const BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+import { API_ORIGIN } from "../api/config";
+const BASE = API_ORIGIN;
 
 export const userService = {
     getProfile: async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
+import { API_ORIGIN } from "../../api/config";
 import { Mail, AtSign, Building2, Phone, MapPin, Edit3, LogOut, GraduationCap, BadgeCheck, Camera, BookOpen } from "lucide-react";
 import toast from "react-hot-toast";
 import { userService } from "../../services/user";
@@ -104,7 +105,7 @@ export default function Profile() {
                             <label className="block w-full h-full rounded-2xl overflow-hidden cursor-pointer shadow-xl border-4 border-white">
                                 {profile?.profile?.profile_picture_url ? (
                                     <img
-                                        src={`${import.meta.env.VITE_API_URL || "http://localhost:8000"}${profile.profile.profile_picture_url}`}
+                                        src={`${API_ORIGIN}${profile.profile.profile_picture_url}`}
                                         alt="avatar" className="w-full h-full object-cover"
                                     />
                                 ) : (
