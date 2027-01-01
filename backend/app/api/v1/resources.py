@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -10,6 +10,7 @@ from app.schemas.auth import error_response, success_response
 from app.schemas.course_resource import ResourceOut, StudentResourceOut
 from app.services.course_service import CourseNotFoundError
 from app.services.enrollment_service import NotEnrolledError
+from app.services.material_emails import send_material_emails
 from app.services.resource_processing import forget_resource, process_and_index
 from app.services.resource_service import (
     DuplicateResourceError,
@@ -78,6 +79,7 @@ def upload_resource(
     course_id: UUID,
     background: BackgroundTasks,
     file: UploadFile = File(...),
+    notify_students: bool = Form(False),
     teacher: User = Depends(require_role("TEACHER")),
     db: Session = Depends(get_db),
 ):
@@ -108,7 +110,13 @@ def upload_resource(
     # M2: processed after this answer is sent (UPLOADED -> PROCESSING -> READY or FAILED);
     # the teacher's list shows the new status when it is done.
     background.add_task(process_and_index, resource.id)
-    return success_response("Resource uploaded", {"resource": _resource_json(resource)})
+    if notify_students:
+        # Runs after processing (background jobs run in order); emails only if READY.
+        background.add_task(send_material_emails, resource.id)
+    return success_response(
+        "Resource uploaded",
+        {"resource": _resource_json(resource), "students_will_be_notified": notify_students},
+    )
 
 
 @router.get("/{course_id}/resources")
@@ -147,10 +155,12 @@ def process_course_resource(
     course_id: UUID,
     resource_id: UUID,
     background: BackgroundTasks,
+    notify_students: bool = False,
     teacher: User = Depends(require_role("TEACHER")),
     db: Session = Depends(get_db),
 ):
-    """Try again: process a FAILED file (or one never processed) once more, in the background."""
+    """Try again: process a FAILED file (or one never processed) once more, in the background.
+    With ?notify_students=true the students are emailed if it becomes READY."""
     try:
         resource = ResourceService(db).check_retry(teacher.id, course_id, resource_id)
     except CourseNotFoundError:
@@ -164,7 +174,12 @@ def process_course_resource(
             "This file is being processed or is already ready",
         )
     background.add_task(process_and_index, resource.id)
-    return success_response("Processing started", {"resource": _resource_json(resource)})
+    if notify_students:
+        background.add_task(send_material_emails, resource.id)
+    return success_response(
+        "Processing started",
+        {"resource": _resource_json(resource), "students_will_be_notified": notify_students},
+    )
 
 
 @router.delete("/{course_id}/resources/{resource_id}")

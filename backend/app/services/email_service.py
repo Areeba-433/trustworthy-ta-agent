@@ -103,3 +103,26 @@ def send_announcement_email(
 
     subject = _one_line(f"[{course_name}] {title}")
     return send_email(to_email, subject, html_content)
+
+
+def send_material_email(to_email: str, course_name: str, file_name: str, course_url: str) -> bool:
+    """Tell one student that new course material is ready. The course and file names
+    are escaped, and the subject is kept to one line."""
+    course = html.escape(course_name)
+    name = html.escape(file_name)
+    link = html.escape(course_url, quote=True)
+
+    html_content = f"""
+    <html>
+        <body>
+            <p style="color:#555">New material in {course}</p>
+            <h2>{name}</h2>
+            <p>Your teacher added new material to the course. You can read it and ask the course assistant about it.</p>
+            <p><a href="{link}">Open the course</a></p>
+            <p style="color:#888;font-size:12px">You get this email because you are enrolled in this course.</p>
+        </body>
+    </html>
+    """
+
+    subject = _one_line(f"[{course_name}] New material: {file_name}")
+    return send_email(to_email, subject, html_content)
