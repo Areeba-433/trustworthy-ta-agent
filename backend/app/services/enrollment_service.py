@@ -6,6 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.models.course import Course
 from app.models.enrollment import Enrollment
+from app.models.profile import Profile
+from app.models.user import User
+from app.services.course_service import CourseService
 
 
 class CourseNotFoundByCodeError(Exception):
@@ -18,6 +21,10 @@ class AlreadyEnrolledError(Exception):
 
 class NotEnrolledError(Exception):
     """Student is not enrolled in this course."""
+
+
+class StudentNotInCourseError(Exception):
+    """The teacher tried to remove someone who is not enrolled in the course."""
 
 
 class EnrollmentService:
@@ -86,5 +93,41 @@ class EnrollmentService:
         )
         if enrollment is None:
             return
+        self.db.delete(enrollment)
+        self.db.commit()
+
+    # ---------- teacher: who joined ----------
+
+    def list_course_students(self, teacher_id: UUID, course_id: UUID) -> List:
+        """The course's students, newest first. Only the course's own teacher may
+        ask (CourseNotFoundError otherwise, also for a deleted course)."""
+        CourseService(self.db).get_course(teacher_id, course_id)
+        return (
+            self.db.query(
+                User.id.label("id"),
+                User.username.label("username"),
+                User.email.label("email"),
+                Profile.first_name.label("first_name"),
+                Profile.last_name.label("last_name"),
+                Enrollment.enrolled_at.label("enrolled_at"),
+            )
+            .join(Enrollment, Enrollment.student_id == User.id)
+            .outerjoin(Profile, Profile.user_id == User.id)
+            .filter(Enrollment.course_id == course_id)
+            .order_by(Enrollment.enrolled_at.desc(), User.username)
+            .all()
+        )
+
+    def remove_student(self, teacher_id: UUID, course_id: UUID, student_id: UUID) -> None:
+        """Take a student out of the course. They can join again with the current
+        code, so regenerate it too if they should stay out."""
+        CourseService(self.db).get_course(teacher_id, course_id)
+        enrollment = (
+            self.db.query(Enrollment)
+            .filter(Enrollment.course_id == course_id, Enrollment.student_id == student_id)
+            .first()
+        )
+        if enrollment is None:
+            raise StudentNotInCourseError()
         self.db.delete(enrollment)
         self.db.commit()
