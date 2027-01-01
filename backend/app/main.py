@@ -16,6 +16,7 @@ from app.core.middleware.logging import logging_middleware
 from app.core.middleware.security_headers import security_headers_middleware
 from app.core.config import settings
 from app.services.resource_processing import reset_interrupted
+from app.services.ta_question_service import delete_old_questions
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -25,6 +26,8 @@ logging.basicConfig(level=logging.INFO)
 async def lifespan(app: FastAPI):
     # M2: a file left PROCESSING by the last run was interrupted; it becomes FAILED so the teacher can retry it.
     reset_interrupted()
+    # TA question log: questions older than TA_LOG_RETENTION_DAYS (180) are deleted.
+    delete_old_questions()
     yield
 
 

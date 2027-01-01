@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -17,11 +18,14 @@ from app.schemas.chat import ChatAsk
 from app.schemas.teaching_assistant import TAOut, TAUpdate
 from app.services.course_service import CourseNotFoundError, CourseService
 from app.services.enrollment_service import EnrollmentService, NotEnrolledError
+from app.services.ta_question_service import NOTICE, TaQuestionService
 from app.services.teaching_assistant_service import (
     TAAccessDeniedError,
     TANotFoundError,
     TeachingAssistantService,
 )
+
+logger = logging.getLogger(__name__)
 
 # How many retrieved chunks to give the model for one answer.
 _CHAT_K = 6
@@ -143,7 +147,16 @@ def ask_ta(
         {"chunk_id": h.chunk_id, "cite": h.cite, "title": h.title, "heading": h.heading, "text": h.text}
         for h in result.sources
     ]
-    return success_response(
-        "Answer ready",
-        {"answer": result.text, "answered": result.answered, "sources": sources},
-    )
+    data = {"answer": result.text, "answered": result.answered, "sources": sources}
+
+    # TA question log: students' questions only (never a teacher's preview). Saving must
+    # never cost the student the answer, so a failure is logged and the answer still goes out.
+    if role == "STUDENT":
+        try:
+            TaQuestionService(db).record(course_id, user.id, body.question, result)
+        except Exception:
+            db.rollback()
+            logger.exception("could not save a TA question for course %s", course_id)
+        data["notice"] = NOTICE
+
+    return success_response("Answer ready", data)
