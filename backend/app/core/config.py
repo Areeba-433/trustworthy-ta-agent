@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # own reverse proxy (nginx etc.). Off by default, because a client can write any
     # address into that header and so dodge the per-IP limits.
     TRUST_PROXY_HEADERS: bool = os.getenv("TRUST_PROXY_HEADERS", "false").lower() == "true"
+
+    # TA question log: students' questions and answers are kept this many days,
+    # then deleted at server start.
+    TA_LOG_RETENTION_DAYS: int = int(os.getenv("TA_LOG_RETENTION_DAYS", 180))
     # Ingestion
     INGESTION_DATA_DIR: str = os.getenv("INGESTION_DATA_DIR", "data/ingestion")
     INGESTION_MAX_FILE_MB: int = int(os.getenv("INGESTION_MAX_FILE_MB", 50))

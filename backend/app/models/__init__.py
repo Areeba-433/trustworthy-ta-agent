@@ -13,6 +13,7 @@ from app.models.enrollment import Enrollment
 from app.models.teaching_assistant import TeachingAssistant, TAStatus
 from app.models.course_resource import CourseResource, ResourceStatus, ResourceFileType
 from app.models.announcement import Announcement
+from app.models.ta_question import TaQuestion
 
 __all__ = [
     "User",
@@ -31,4 +32,5 @@ __all__ = [
     "ResourceStatus",
     "ResourceFileType",
     "Announcement",
+    "TaQuestion",
 ]
