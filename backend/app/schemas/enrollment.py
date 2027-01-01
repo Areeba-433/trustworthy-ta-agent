@@ -28,3 +28,15 @@ class EnrolledCourseOut(BaseModel):
     description: Optional[str]
     ta: Optional[TAOut] = None
     created_at: Optional[datetime] = None
+
+
+class CourseStudentOut(BaseModel):
+    """A student in the teacher's list of who joined the course."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    username: str
+    email: str
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    enrolled_at: datetime

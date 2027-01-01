@@ -8,13 +8,14 @@ from app.core.rbac import require_role
 from app.models.user import User
 from app.schemas.auth import error_response, success_response
 from app.schemas.course import CourseCreate, CourseOut, CourseUpdate
-from app.schemas.enrollment import EnrolledCourseOut, JoinByCodeRequest
+from app.schemas.enrollment import CourseStudentOut, EnrolledCourseOut, JoinByCodeRequest
 from app.services.course_service import CourseNotFoundError, CourseService
 from app.services.enrollment_service import (
     AlreadyEnrolledError,
     CourseNotFoundByCodeError,
     EnrollmentService,
     NotEnrolledError,
+    StudentNotInCourseError,
 )
 
 router = APIRouter(prefix="/courses", tags=["Courses"])
@@ -178,3 +179,65 @@ async def leave_course(
 ):
     EnrollmentService(db).leave_course(student.id, course_id)
     return success_response("Left class")
+
+
+# ---------------------------------------------------------------------------
+# Teacher: the course's students and join code
+# ---------------------------------------------------------------------------
+
+@router.get("/{course_id}/students")
+def list_course_students(
+    course_id: UUID,
+    teacher: User = Depends(require_role("TEACHER")),
+    db: Session = Depends(get_db),
+):
+    """Who joined the course, newest first."""
+    try:
+        students = EnrollmentService(db).list_course_students(teacher.id, course_id)
+    except CourseNotFoundError:
+        raise _not_found()
+    return success_response(
+        "Students fetched",
+        {
+            "count": len(students),
+            "students": [
+                CourseStudentOut.model_validate(s).model_dump(mode="json") for s in students
+            ],
+        },
+    )
+
+
+@router.delete("/{course_id}/students/{student_id}")
+def remove_course_student(
+    course_id: UUID,
+    student_id: UUID,
+    teacher: User = Depends(require_role("TEACHER")),
+    db: Session = Depends(get_db),
+):
+    """Remove a student from the course. They can join again with the current code,
+    so call POST /{course_id}/join-code/regenerate as well if they should stay out."""
+    try:
+        EnrollmentService(db).remove_student(teacher.id, course_id, student_id)
+    except CourseNotFoundError:
+        raise _not_found()
+    except StudentNotInCourseError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=error_response("STUDENT_NOT_IN_COURSE", "This student is not in the course"),
+        )
+    return success_response("Student removed")
+
+
+@router.post("/{course_id}/join-code/regenerate")
+def regenerate_join_code(
+    course_id: UUID,
+    teacher: User = Depends(require_role("TEACHER")),
+    db: Session = Depends(get_db),
+):
+    """Give the course a new join code. The old code stops working at once;
+    students who already joined stay in the course."""
+    try:
+        course = CourseService(db).regenerate_join_code(teacher.id, course_id)
+    except CourseNotFoundError:
+        raise _not_found()
+    return success_response("Join code changed", {"join_code": course.join_code})

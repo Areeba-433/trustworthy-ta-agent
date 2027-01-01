@@ -87,3 +87,22 @@ class CourseService:
         course = self.get_course(teacher_id, course_id)
         course.is_active = False
         self.db.commit()
+
+    def regenerate_join_code(self, teacher_id: UUID, course_id: UUID) -> Course:
+        """Give the course a new join code; the old one stops working at once.
+
+        Enrolled students stay enrolled. Used after removing a student, or when
+        the code was shared too widely.
+        """
+        for _ in range(5):
+            course = self.get_course(teacher_id, course_id)
+            course.join_code = generate_join_code()
+            try:
+                self.db.commit()
+            except IntegrityError:
+                # join_code collision with another course: try a fresh code
+                self.db.rollback()
+                continue
+            self.db.refresh(course)
+            return course
+        raise RuntimeError("Could not generate a unique join code")
