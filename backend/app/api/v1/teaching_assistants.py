@@ -89,7 +89,7 @@ def _ta_not_active() -> HTTPException:
 
 
 @router.post("/{course_id}/ta/ask")
-async def ask_ta(
+def ask_ta(
     course_id: UUID,
     body: ChatAsk,
     user: User = Depends(get_current_user),
@@ -100,6 +100,11 @@ async def ask_ta(
     Access: the course's teacher can always ask (preview, any TA status); an enrolled student can ask only
     when the TA is ACTIVE. The answer is written by the shared model layer (local Ollama by default) from the
     retrieved chunks alone, so nothing leaves the course's own material.
+
+    A plain `def`, not `async def`: the search and the model call block for seconds to
+    minutes, so FastAPI must run this in its thread pool. Inside `async def` they would
+    block the event loop, and every other request (logins, uploads, other students)
+    would wait until this answer was written.
     """
     svc = TeachingAssistantService(db)
     role = getattr(user.role, "name", None)
