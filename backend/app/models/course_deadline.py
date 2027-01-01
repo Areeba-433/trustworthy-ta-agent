@@ -4,6 +4,9 @@ CourseDeadline model - a quiz, assignment or exam date the teacher sets for a co
 Each enrolled student is emailed one reminder DEADLINE_REMINDER_HOURS (24) before
 due_at. reminder_sent_at records that it went, so it is never sent twice; moving
 the deadline clears it, so a reminder goes again for the new date.
+
+A deadline is added by the teacher, or found by the agent in an announcement
+(announcement_id set; at most one per announcement, deleted with it).
 """
 
 import uuid
@@ -24,6 +27,12 @@ class CourseDeadline(Base):
         UUID(as_uuid=True), ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True
     )
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    announcement_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("announcements.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
+    )
     title = Column(String(200), nullable=False)
     kind = Column(String(20), nullable=False, default="other", server_default=text("'other'"))
     description = Column(Text, nullable=True)

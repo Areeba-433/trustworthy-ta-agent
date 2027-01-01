@@ -84,6 +84,7 @@ class DeadlineOut(BaseModel):
     kind: str
     description: Optional[str] = None
     due_at: datetime
+    announcement_id: Optional[UUID] = None        # set when the agent found it in an announcement
     reminder_sent_at: Optional[datetime] = None
     reminders_sent: int
     reminders_failed: int

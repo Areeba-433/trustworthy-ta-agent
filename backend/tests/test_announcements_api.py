@@ -38,6 +38,13 @@ def _user(role):
     return user
 
 
+@pytest.fixture(autouse=True)
+def no_deadline_agent():
+    """These tests are about announcements; the deadline agent has its own tests."""
+    with patch("app.api.v1.announcements.detect_and_schedule") as agent:
+        yield agent
+
+
 @pytest.fixture
 def as_teacher():
     app.dependency_overrides[get_current_user] = lambda: _user("TEACHER")
@@ -202,3 +209,24 @@ def test_student_not_enrolled_is_404(as_student):
 
 def test_teacher_cannot_use_the_student_route(as_teacher):
     assert client.get(url("enrolled", COURSE_ID, "announcements")).status_code == 403
+
+
+def test_posting_queues_the_deadline_agent(as_teacher, no_deadline_agent):
+    announcement = fake_announcement()
+    with patch(SVC) as svc, patch(SEND):
+        svc.return_value.create.return_value = announcement
+        res = client.post(url(COURSE_ID, "announcements"), json=BODY)
+    assert res.status_code == 201
+    assert res.json()["data"]["deadline_detection"] is True
+    no_deadline_agent.assert_called_once_with(announcement.id)
+
+
+def test_editing_the_text_runs_the_agent_again_but_no_change_does_not(as_teacher, no_deadline_agent):
+    a = fake_announcement()
+    with patch(SVC) as svc, patch(SEND):
+        svc.return_value.update.return_value = (a, False)
+        client.patch(url(COURSE_ID, "announcements", a.id), json={"title": "Quiz on Monday"})
+        no_deadline_agent.assert_not_called()
+        svc.return_value.update.return_value = (a, True)
+        client.patch(url(COURSE_ID, "announcements", a.id), json={"body": "Quiz moved to Tuesday 10 AM"})
+    no_deadline_agent.assert_called_once_with(a.id)

@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     REMINDER_CHECK_MINUTES: int = int(os.getenv("REMINDER_CHECK_MINUTES", 10))
     # Dates in emails are shown in this time zone; the database keeps UTC.
     APP_TIMEZONE: str = os.getenv("APP_TIMEZONE", "Asia/Karachi")
+    # The agent reads each new or edited announcement and, if it names a deadline,
+    # adds it (with its reminder) by itself. "false" turns this off.
+    DEADLINE_DETECTION: bool = os.getenv("DEADLINE_DETECTION", "true").lower() == "true"
     # Ingestion
     INGESTION_DATA_DIR: str = os.getenv("INGESTION_DATA_DIR", "data/ingestion")
     INGESTION_MAX_FILE_MB: int = int(os.getenv("INGESTION_MAX_FILE_MB", 50))

@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.rbac import require_role
 from app.models.user import User
@@ -15,7 +16,9 @@ from app.schemas.announcement import (
 from app.schemas.auth import error_response, success_response
 from app.services.announcement_emails import send_announcement_emails
 from app.services.announcement_service import AnnouncementNotFoundError, AnnouncementService
+from app.models.course_deadline import CourseDeadline
 from app.services.course_service import CourseNotFoundError
+from app.services.deadline_detection import detect_and_schedule
 from app.services.enrollment_service import NotEnrolledError
 
 router = APIRouter(prefix="/courses", tags=["Course Announcements"])
@@ -23,6 +26,25 @@ router = APIRouter(prefix="/courses", tags=["Course Announcements"])
 
 def _announcement_json(announcement) -> dict:
     return AnnouncementOut.model_validate(announcement).model_dump(mode="json")
+
+
+def _detected(deadline) -> dict:
+    return {
+        "id": str(deadline.id),
+        "title": deadline.title,
+        "kind": deadline.kind,
+        "due_at": deadline.due_at.isoformat(),
+        "reminder_sent": deadline.reminder_sent_at is not None,
+    }
+
+
+def _detected_by_announcement(db: Session, announcements) -> dict:
+    """The deadline the agent found in each announcement, if any."""
+    ids = [a.id for a in announcements]
+    if not ids:
+        return {}
+    rows = db.query(CourseDeadline).filter(CourseDeadline.announcement_id.in_(ids)).all()
+    return {row.announcement_id: _detected(row) for row in rows}
 
 
 def _student_announcement_json(announcement) -> dict:
@@ -83,9 +105,14 @@ def create_announcement(
     # Emailed after this answer is sent; emails_sent / emails_failed are filled in
     # when the job is done, and show in the teacher's list.
     background.add_task(send_announcement_emails, announcement.id)
+    # The agent then looks for a deadline in the text and, if it finds one, adds it with
+    # its reminder; the teacher's list shows it as detected_deadline.
+    if settings.DEADLINE_DETECTION:
+        background.add_task(detect_and_schedule, announcement.id)
     return success_response(
         "Announcement posted. Students are being emailed.",
-        {"announcement": _announcement_json(announcement)},
+        {"announcement": _announcement_json(announcement),
+         "deadline_detection": settings.DEADLINE_DETECTION},
     )
 
 
@@ -99,10 +126,13 @@ def list_course_announcements(
         announcements = AnnouncementService(db).list_for_teacher(teacher.id, course_id)
     except CourseNotFoundError:
         raise _course_not_found()
-    return success_response(
-        "Announcements fetched",
-        {"announcements": [_announcement_json(a) for a in announcements]},
-    )
+    detected = _detected_by_announcement(db, announcements)
+    items = []
+    for a in announcements:
+        item = _announcement_json(a)
+        item["detected_deadline"] = detected.get(a.id)
+        items.append(item)
+    return success_response("Announcements fetched", {"announcements": items})
 
 
 @router.patch("/{course_id}/announcements/{announcement_id}")
@@ -127,6 +157,9 @@ def update_announcement(
     notified = data.notify_students and changed
     if notified:
         background.add_task(send_announcement_emails, announcement.id, updated=True)
+    if changed and settings.DEADLINE_DETECTION:
+        # New text: find the deadline again (it may have moved, or be gone).
+        background.add_task(detect_and_schedule, announcement.id)
     message = "Announcement updated. Students are being emailed." if notified else "Announcement updated"
     return success_response(
         message,
