@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     # CAPTCHA (Cloudflare Turnstile) - leave unset to disable enforcement
     # locally; set a real secret from the Turnstile dashboard for prod.
     TURNSTILE_SECRET_KEY: str = os.getenv("TURNSTILE_SECRET_KEY", "")
+
+    # Rate limiting: trust the X-Forwarded-For header only when the app runs behind our
+    # own reverse proxy (nginx etc.). Off by default, because a client can write any
+    # address into that header and so dodge the per-IP limits.
+    TRUST_PROXY_HEADERS: bool = os.getenv("TRUST_PROXY_HEADERS", "false").lower() == "true"
     # Ingestion
     INGESTION_DATA_DIR: str = os.getenv("INGESTION_DATA_DIR", "data/ingestion")
     INGESTION_MAX_FILE_MB: int = int(os.getenv("INGESTION_MAX_FILE_MB", 50))
